@@ -13,6 +13,8 @@ struct ActivityActions {
     var setStartup: (StartupItem, Bool) -> Void // switch a startup item of yours on or off for the next login
     var openLoginSettings: () -> Void           // System Settings > Login Items & Extensions
     var trashStorage: (StorageItem) -> Void     // move one item of the Storage tab to the Trash (you confirmed)
+    var trashMany: ([StorageItem]) -> Void = { _ in }   // safe cleanup: several items to the Trash (you confirmed)
+    var quitApp: (String) -> Void = { _ in }    // quit an app like Command-Q (its .app folder; you confirmed)
     var revealStorage: (StorageItem) -> Void    // show it in Finder
     var removeDriver: (DriverItem) -> Void      // move a driver file to the backup folder, after you confirmed and gave your password
     var revealDriver: (DriverItem) -> Void      // show it in Finder
@@ -58,6 +60,9 @@ final class ActivityModel: ObservableObject {
     @Published var adminActions = false          // Settings > Administrator actions
     @Published var pendingDriverRemoval: DriverItem?   // a driver waiting for your confirmation before it is moved away
     @Published var pendingTrash: StorageItem?   // an item waiting for your confirmation before it goes to the Trash
+    @Published var pendingQuit: String?         // an app (its .app folder) waiting for your confirmation before it is asked to quit
+    @Published var showCleanup = false          // the safe-cleanup sheet
+    @Published var cleanupKinds: Set<Int> = []  // the groups ticked in it (StorageKind raw values)
     @Published var notice: String?              // result of your last action, shown for a few seconds
     @Published var noticeIsError = false
     private var noticeToken = UUID()
@@ -452,12 +457,26 @@ struct ActivityView: View {
         } message: { item in
             Text(removeDriverMessage(item))
         }
+        .confirmationDialog(tr("Quit “%@”?", appName(model.pendingQuit)),
+                            isPresented: Binding(get: { model.pendingQuit != nil }, set: { if !$0 { model.pendingQuit = nil } }),
+                            titleVisibility: .visible, presenting: model.pendingQuit) { bundle in
+            Button(tr("Quit"), role: .destructive) { actions.quitApp(bundle); model.pendingQuit = nil }
+            Button(tr("Cancel"), role: .cancel) { model.pendingQuit = nil }
+        } message: { _ in
+            Text(tr("It quits the way Command-Q does: it can ask you to save first. Nothing is forced, and you can open it again at any time."))
+        }
+        .sheet(isPresented: $model.showCleanup) { cleanupSheet }
         .confirmationDialog(tr("Clear the activity log?"), isPresented: $model.askClearLog, titleVisibility: .visible) {
             Button(tr("Clear log"), role: .destructive) { actions.clearLog() }
             Button(tr("Cancel"), role: .cancel) {}
         } message: {
             Text(tr("All lines are deleted. This cannot be undone."))
         }
+    }
+
+    private func appName(_ bundle: String?) -> String {
+        guard let b = bundle else { return "" }
+        return ((b as NSString).lastPathComponent as NSString).deletingPathExtension
     }
 
     private func noticeBar(_ text: String) -> some View {
@@ -663,6 +682,11 @@ struct ActivityView: View {
                         Text(row.memBytes == 0 ? "—" : sizeText(Int64(row.memBytes))).monospacedDigit()
                     }
                     .width(min: 70, ideal: 85)
+                    TableColumn(tr("Energy"), value: \.watts) { row in
+                        Text(wattsText(row.watts)).monospacedDigit().foregroundStyle(row.watts >= 1 ? .primary : .secondary)
+                            .help(row.pShare.map { tr("On the performance cores: %d%% of its processor time. The rest ran on the efficiency cores, which use less energy.", Int(($0 * 100).rounded())) } ?? "")
+                    }
+                    .width(min: 60, ideal: 70)
                     TableColumn(tr("Status"), value: \.statusRank) { row in StatusChip(status: row.status) }
                         .width(min: 105, ideal: 120)
                     TableColumn(tr("Details")) { row in
@@ -675,6 +699,12 @@ struct ActivityView: View {
             }
             footer
         }
+    }
+
+    /// Watts as a person reads them: "—" for nothing measured, then 0.05 W, 0.4 W, 2.3 W.
+    private func wattsText(_ w: Double) -> String {
+        if w < 0.005 { return "—" }
+        return tr("%@ W", String(format: w < 0.1 ? "%.2f" : "%.1f", locale: L10n.locale, w))
     }
 
     /// Game & AI mode is on: say why, and what it changes.
@@ -709,7 +739,7 @@ struct ActivityView: View {
     private var footer: some View {
         HStack {
             Text(model.engineOn
-                 ? tr("Your processes: %d. Updated every 5 seconds. Click Memory to see which use the most.", model.ownCount)
+                 ? tr("Your processes: %d. Updated every 5 seconds. Click Energy to see what uses the battery; the … button can slow, quit or stop one.", model.ownCount)
                  : tr("Updated every 5 seconds while it is on."))
                 .font(.caption).foregroundStyle(.secondary)
             Spacer()
@@ -1136,6 +1166,16 @@ struct ActivityView: View {
         .frame(width: 84, alignment: .leading)
     }
 
+    /// Joules as a share of a full battery ("4%"), or as watt-hours if the battery's size is unknown.
+    private func energyText(_ joules: Double) -> String {
+        let wh = joules / 3600
+        if let full = model.power?.batteryWh, full > 0 {
+            let pct = wh / full * 100
+            return pct < 1 ? tr("<1%% of the battery") : tr("%d%% of the battery", Int(pct.rounded()))
+        }
+        return tr("%@ Wh", String(format: "%.2f", locale: L10n.locale, wh))
+    }
+
     /// "Contacts sync (AddressBookSourceSync)" for a macOS process we know; the name as it is otherwise.
     private func processName(_ n: String) -> String {
         if n == PowerAnalysis.unverified { return tr("Other programs (no longer running, so not checked)") }
@@ -1159,6 +1199,9 @@ struct ActivityView: View {
     @ViewBuilder private func sessionDetails(_ s: PowerSession) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             if s.state == .awake {
+                if !s.drained.isEmpty {
+                    detailLine("bolt", tr("Used the most energy"), s.drained.map { $0.name + " " + energyText($0.amount) }.joined(separator: " · "))
+                }
                 if !s.busiest.isEmpty {
                     detailLine("cpu", tr("Processor work"), timesList(s.busiest, plain: true))
                 }
@@ -1353,6 +1396,12 @@ struct ActivityView: View {
                        details: tr("Only your own Library is listed. Nothing is deleted automatically: you choose each item, and Move to Trash can be undone from the Trash. System-wide files in /Library are never touched here."),
                        open: model.openBanners.contains(.storage), toggle: { model.toggleBanner(.storage) }) {
                 Toggle(tr("Hide items under 1 MB"), isOn: $model.hideSmall).toggleStyle(.checkbox)
+                Button(tr("Safe cleanup…")) {
+                    model.cleanupKinds = Set(SafeCleanup.plan(model.storage).filter { $0.tickedByDefault }.map { $0.id })
+                    model.showCleanup = true
+                }
+                .disabled(model.observeOnly || SafeCleanup.plan(model.storage).isEmpty)
+                .help(model.observeOnly ? tr("Turn off Observe only to change files") : tr("Logs, Xcode build files and, if you tick them, caches, to the Trash in one go"))
             }
             if model.observeOnly {
                 Label(tr("Observe only: you can look, but not move anything. Turn it off in Settings to move items to the Trash."), systemImage: "eye")
@@ -1400,6 +1449,58 @@ struct ActivityView: View {
                 Button(tr("Refresh")) { model.refreshStorage() }.buttonStyle(.link)
             }
             .padding(.horizontal, 16).padding(.vertical, 8)
+        }
+    }
+
+    /// The safe-cleanup sheet: groups with their size, logs and Xcode ticked, caches not; Cancel is the default.
+    private var cleanupSheet: some View {
+        let groups = SafeCleanup.plan(model.storage)
+        let chosen = groups.filter { model.cleanupKinds.contains($0.id) }
+        let total = chosen.reduce(Int64(0)) { $0 + $1.bytes }
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(tr("Safe cleanup")).font(.title3.bold())
+            Text(tr("These are things apps make again by themselves. They go to the Trash, so you can put them back. Possible leftovers of removed apps are never included: choose those one by one. This frees disk space; it does not make the Mac faster or the battery last longer."))
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            ForEach(groups) { g in
+                Toggle(isOn: Binding(get: { model.cleanupKinds.contains(g.id) },
+                                     set: { if $0 { model.cleanupKinds.insert(g.id) } else { model.cleanupKinds.remove(g.id) } })) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(cleanupTitle(g.kind)) + Text("  " + trPlural("items", g.items.count) + ", " + sizeText(g.bytes)).foregroundColor(.secondary)
+                        Text(cleanupNote(g.kind)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .toggleStyle(.checkbox)
+            }
+            HStack {
+                Text(tr("To the Trash: %@", sizeText(total))).font(.callout.bold())
+                Spacer()
+                Button(tr("Cancel"), role: .cancel) { model.showCleanup = false }.keyboardShortcut(.cancelAction)
+                Button(tr("Move to Trash"), role: .destructive) {
+                    actions.trashMany(chosen.flatMap { $0.items })
+                    model.showCleanup = false
+                }
+                .disabled(chosen.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 480)
+    }
+
+    private func cleanupTitle(_ k: StorageKind) -> String {
+        switch k {
+        case .log: return tr("Log files")
+        case .developer: return tr("Xcode build files")
+        case .cache: return tr("App caches")
+        case .leftover: return tr("Possible leftover")
+        }
+    }
+
+    private func cleanupNote(_ k: StorageKind) -> String {
+        switch k {
+        case .log: return tr("Records apps wrote about what they did. Nothing needs them to run.")
+        case .developer: return tr("Xcode builds them again the next time you build a project.")
+        case .cache: return tr("Apps fill them again, which costs some time and energy the next time each app starts.")
+        case .leftover: return ""
         }
     }
 

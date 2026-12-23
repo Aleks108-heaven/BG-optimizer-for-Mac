@@ -8,6 +8,10 @@ efficiency cores and your foreground work stays smooth. **It never kills anythin
 front, other background jobs are slowed sooner (over 25% of a core for 15 seconds), so it gets more of the Mac. Only apps you
 picked count, matched by their code signature: no program can switch it on by calling itself a game or an AI tool.
 
+**What uses the battery** (1.7.0): the Processes tab shows each job's energy in watts, the Battery tab says which apps used
+the most energy in each session, and from the same place you can keep an app slow whenever you are not using it, quit it,
+or stop it starting by itself. On battery the rule is stricter, and the panel warns when the battery goes down fast.
+
 A slowed process goes back to normal when it comes to the foreground, when it calms down (under a quarter of the
 threshold for a minute), when you pick "Give everything back now", when you switch the app off, or when you quit.
 
@@ -132,6 +136,17 @@ is written to the log as `LOGIN`. Command line: `BGOptimizer --login on|off|stat
   less work on the graphics chip. A few tips on what actually lowers the load of a local model (its size, unloading it, Low
   Power Mode) are listed there too.
 - *Protected apps*: apps you never want slowed (type a name or choose an app), on top of the built-ins.
+- *On battery* (General tab): **Slow jobs sooner on battery** (on by default): off the charger the rule becomes *over 35% of a
+  core for 30 seconds* (or yours, if stricter; Game & AI mode is stricter still); on the charger your rule applies again. Logged
+  as `BATTERY`. **Warn when the battery goes down fast** (on by default): when it loses 20% an hour or more over 10 minutes on
+  battery (at least 3 points, because the battery shows whole percent), the panel says so and names the three apps that used the
+  most energy in the last minutes, with buttons for the Processes tab sorted by energy and for System Settings > Battery (Low
+  Power Mode is switched on there, by you; this app never changes it). A macOS notification too, if you allow it. At most every 30
+  minutes. Logged as `DRAIN`.
+- *Always slowed in the background* (Protected apps tab): apps you added with the **…** button. They are put in background
+  mode as soon as they are not in front, busy or not, and get full speed back when you bring them to the front or restore one;
+  never while they play sound or are in a call, never a protected program, nothing in Observe only. Taking an app off the list
+  gives it back at once.
 - *History* (General tab): **Remember which apps were busy** (on by default) keeps, in 10-minute slices, the CPU time of the busiest
   apps and which app was in front, only while the app is switched on, only on this Mac, for 8 days
   (`~/Library/Application Support/BGOptimizer/usage.jsonl`, private to you). It is what the Battery tab shows inside a session.
@@ -151,7 +166,9 @@ is written to the log as `LOGIN`. Command line: `BGOptimizer --login on|off|stat
   wording, not just a color, when something needs attention. Battery health is read from the same source as System
   Information. Free storage counts space macOS can reclaim, like Finder does, so it is a little higher than `df`. In a window at least 520 points tall on the Processes tab the tiles are shown; in a small window and on the other tabs they become a one-line strip with the same readings and warning symbols (details in the tooltip), so the table keeps its room. Each tab's explanation is one line; **More** opens the full text.
 - *Processes*: all of the user's own processes (not system or other users'), busiest first, with CPU use, **Memory** (the
-  figure Activity Monitor shows, read only; click the header to see which use the most) and a status
+  figure Activity Monitor shows, read only; click the header to see which use the most), **Energy** (watts, as macOS counts
+  them for each process: mostly processor work, not the screen; the tooltip says how much of its processor time ran on the
+  performance cores, so you can see a slowed job move to the efficiency cores) and a status
   chip: Slowed, Watching, Would slow (observe only), Skipped (browsers, calls, media, editors, the app in front: never
   slowed automatically), Protected (system, security, local AI, the protected list: never slowed, even by you) or
   Normal, plus the reason in plain words. Click a column header to sort, filter by name, or hide idle processes. The
@@ -163,6 +180,11 @@ is written to the log as `LOGIN`. Command line: `BGOptimizer --login on|off|stat
   - **Restore normal priority** for a job that is slowed.
   - **Never slow “app”**: adds the app (all of its processes) to the protected list. **Remove from the protected
     list** undoes it. If the job was slowed, it goes back to normal at once.
+  - **Always slow “app” in the background** / **Stop always slowing it** (see *Always slowed in the background* above).
+  - **Quit “app”…**: for an ordinary app only (never anything under /System or /usr, a security tool, or this app), after a
+    confirmation (Cancel is the default). It is the same polite quit as ⌘Q, so the app can ask to save; nothing is forced, and
+    the app is checked again at the moment you confirm. Logged as `QUIT`. Processes that are not apps have no Quit: slow them.
+  - **Does “app” start by itself?**: opens the Startup tab filtered to that app, where its start at login can be switched off.
   - A job that cannot be changed shows why in the menu (for example "System process", "You are using it").
 
   A job slowed by hand stays slowed until you restore it, bring its app to the front, or it exits (it is not released
@@ -193,7 +215,7 @@ is written to the log as `LOGIN`. Command line: `BGOptimizer --login on|off|stat
   push wakes, typically a few seconds each) and how long those add up to. Below them (with the battery's
   health) every session, a stretch awake or asleep, grouped by day: its times, length, what started it (lid opened or closed,
   idle, keyboard), the level at each end and the drain, one compact line each. **Click a session to see what happened in it.**
-  Awake: which apps did the most processor work and which were in front (from the usage record above, so only for time
+  Awake: which apps used the most energy (as a share of a full battery), which did the most processor work and which were in front (from the usage record above, so only for time
   when BG Optimizer was on), and what kept the Mac from going to sleep by itself (from macOS's own assertion lines, for
   example *Sound playing (coreaudiod) 1 h 12 min* or *Contacts sync (AddressBookSourceSync) 30 min*). Asleep: how often it
   woke by itself and why (scheduled tasks, maintenance, network or Bluetooth), how long those moments added up to, and for
@@ -221,6 +243,11 @@ is written to the log as `LOGIN`. Command line: `BGOptimizer --login on|off|stat
   this app never uses the network, so it shows the version or the date for you to compare. Apple's own items are never
   listed. "Maker's app not found" can be wrong for an app kept in an unusual place; "Enabled" is only a guess about
   *use* for a helper tool, because macOS does not say whether one is used.
+- *Storage*, **Safe cleanup…**: the kinds of item apps make again by themselves, to the Trash in one go: log files and Xcode
+  build files (ticked) and app caches (offered, not ticked: an app rebuilds its cache, which costs time and energy the next time it
+  starts). Never possible leftovers (a guess, so one by one), nothing in use by a running app, nothing under 1 MB; each item still
+  passes every rule of Move to Trash when it is moved, and the result is one summary. It frees disk space only: it does not make
+  the Mac faster or the battery last longer, which is why there is no automatic cleaning.
 - *Storage*: what is taking space in **your own Library**: app caches, app logs, Xcode build files, and **possible
   leftovers** of apps you removed (settings, containers and caches whose maker has no app installed or running; for
   example what ESET or Malwarebytes leave behind). It is read only until you act: each row has **Reveal in Finder** and
@@ -311,7 +338,7 @@ Design notes and the reasoning behind decisions are in `DESIGN.md`. The QA notes
 ## Status and limits
 
 Tested on an M1 MacBook (16 GB) running macOS 27 with CPU-burner scripts, harmless sleeper processes and the real
-system. Verified there (the 502 automated checks plus manual checks):
+system. Verified there (the 542 automated checks plus manual checks):
 
 - slowing (scheduler priority 31 to 4), release on calm-down, on quit and on SIGTERM, recovery after `kill -9`,
   single instance, protection lists including user-added names;

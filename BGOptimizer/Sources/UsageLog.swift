@@ -8,11 +8,23 @@ import Foundation
 // Recorded only while the app is switched on. Settings > "Remember which apps were busy" switches it off and deletes the file.
 // Names are app names (helpers count as their app), never window titles, documents or anything typed.
 
-/// One 10-minute slice: CPU seconds per app (100% of one core for a minute = 60) and seconds in front per app.
+/// One 10-minute slice: CPU seconds per app (100% of one core for a minute = 60), seconds in front per app, and the energy
+/// macOS counted for each app's processes, in joules (mostly processor work; the screen is not in it).
 struct UsageBucket: Codable, Equatable {
     var t: Int                  // start of the slice, seconds since 1970
     var c: [String: Int]        // CPU seconds per app
     var f: [String: Int]        // seconds in front per app
+    var e: [String: Int] = [:]  // joules per app (1.7.0 and later; older lines have none)
+
+    init(t: Int, c: [String: Int], f: [String: Int], e: [String: Int] = [:]) { self.t = t; self.c = c; self.f = f; self.e = e }
+
+    init(from decoder: Decoder) throws {
+        let k = try decoder.container(keyedBy: CodingKeys.self)
+        t = try k.decode(Int.self, forKey: .t)
+        c = try k.decode([String: Int].self, forKey: .c)
+        f = try k.decode([String: Int].self, forKey: .f)
+        e = try k.decodeIfPresent([String: Int].self, forKey: .e) ?? [:]
+    }
 }
 
 final class UsageLog {
@@ -32,27 +44,30 @@ final class UsageLog {
     private var slice: Int?
     private var cpu: [String: Double] = [:]
     private var front: [String: Double] = [:]
+    private var energy: [String: Double] = [:]
     private var prunedAt = Date.distantPast
 
     init(url: URL = UsageLog.fileURL) { self.url = url }
 
     /// Add one sample. Not thread-safe: the engine calls it from its own queue only.
-    func add(cpu sample: [String: Double], front name: String?, seconds: Double, now: Date = Date()) {
+    func add(cpu sample: [String: Double], front name: String?, seconds: Double, energy joules: [String: Double] = [:], now: Date = Date()) {
         guard seconds > 0, seconds < 120 else { return }        // a sample after a sleep would count the whole night
         let s = Int(now.timeIntervalSince1970) / Self.sliceSeconds * Self.sliceSeconds
         if let cur = slice, cur != s { flush() }
         slice = s
         for (app, secs) in sample where secs > 0 { cpu[Self.clean(app), default: 0] += secs }
         if let n = name, !n.isEmpty { front[Self.clean(n), default: 0] += seconds }
+        for (app, j) in joules where j > 0 && j < 1_000_000 { energy[Self.clean(app), default: 0] += j }
     }
 
     /// Write the slice in progress (at the end of a slice, when the app stops or quits).
     func flush() {
-        defer { slice = nil; cpu = [:]; front = [:] }
+        defer { slice = nil; cpu = [:]; front = [:]; energy = [:] }
         guard let t = slice else { return }
         let c = Self.top(cpu, Self.maxCPUNames, atLeast: 1)
         let f = Self.top(front, Self.maxFrontNames, atLeast: 5)
-        guard !c.isEmpty || !f.isEmpty, var line = try? JSONEncoder().encode(UsageBucket(t: t, c: c, f: f)) else { return }
+        let e = Self.top(energy, Self.maxCPUNames, atLeast: 1)
+        guard !c.isEmpty || !f.isEmpty || !e.isEmpty, var line = try? JSONEncoder().encode(UsageBucket(t: t, c: c, f: f, e: e)) else { return }
         line.append(10)
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         PrivateFile.append(line, to: url)          // never through a link put in its place
@@ -60,7 +75,7 @@ final class UsageLog {
     }
 
     /// Forget the slice in progress (recording was switched off).
-    func discard() { slice = nil; cpu = [:]; front = [:] }
+    func discard() { slice = nil; cpu = [:]; front = [:]; energy = [:] }
 
     /// Drop slices older than 8 days.
     private func prune(now: Date = Date()) {
@@ -84,7 +99,7 @@ final class UsageLog {
         }
         return data.split(separator: 10).compactMap { try? decoder.decode(UsageBucket.self, from: Data($0)) }
             .filter { $0.t >= 0 && $0.t <= latest && $0.t >= from - sliceSeconds }
-            .map { UsageBucket(t: $0.t, c: tidy($0.c), f: tidy($0.f)) }
+            .map { UsageBucket(t: $0.t, c: tidy($0.c), f: tidy($0.f), e: tidy($0.e)) }
             .sorted { $0.t < $1.t }
     }
 

@@ -16,11 +16,15 @@ struct Settings: Codable, Equatable {
     /// What is saved. `adminActions` is left out on purpose (see above).
     enum CodingKeys: String, CodingKey {
         case threshold, sustainSeconds, protectedApps, observeOnly, language, boost, boostApps, slowLocalAI, recordUsage
+        case stricterOnBattery, drainAlerts, backgroundApps
     }
     var boost = true                 // Game & AI mode
     var boostApps: [TrustedApp] = [] // the apps that turn it on, bound to their code signature
     var slowLocalAI = false          // local AI hosts may be slowed in the background like other jobs
     var recordUsage = true           // remember which apps were busy (for the Battery tab's sessions)
+    var stricterOnBattery = true     // on battery, slow jobs sooner
+    var drainAlerts = true           // warn when the battery goes down fast
+    var backgroundApps: [String] = []   // apps you want slowed whenever they are not in front
 
     init() {}
 
@@ -36,6 +40,9 @@ struct Settings: Codable, Equatable {
         boostApps = try c.decodeIfPresent([TrustedApp].self, forKey: .boostApps) ?? []
         slowLocalAI = try c.decodeIfPresent(Bool.self, forKey: .slowLocalAI) ?? false
         recordUsage = try c.decodeIfPresent(Bool.self, forKey: .recordUsage) ?? true
+        stricterOnBattery = try c.decodeIfPresent(Bool.self, forKey: .stricterOnBattery) ?? true
+        drainAlerts = try c.decodeIfPresent(Bool.self, forKey: .drainAlerts) ?? true
+        backgroundApps = try c.decodeIfPresent([String].self, forKey: .backgroundApps) ?? []
     }
 
     private static let key = "settings"
@@ -55,6 +62,7 @@ struct Settings: Codable, Equatable {
         s.threshold = min(max(threshold, 20), 95)
         s.sustainSeconds = min(max(sustainSeconds, 30), 600)
         s.protectedApps = protectedApps.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        s.backgroundApps = backgroundApps.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         return s
     }
 
@@ -67,6 +75,9 @@ struct Settings: Codable, Equatable {
         c.boostApps = boostApps
         c.allowAI = slowLocalAI
         c.recordUsage = recordUsage
+        c.stricterOnBattery = stricterOnBattery
+        c.drainAlerts = drainAlerts
+        c.backgroundApps = backgroundApps.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }
         return c
     }
 }

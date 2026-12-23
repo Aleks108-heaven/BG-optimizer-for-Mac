@@ -11,6 +11,19 @@ struct Config {
     var boostApps: [TrustedApp] = []   // the apps you chose for it, bound to their code signature
     var allowAI = false      // local AI hosts may be slowed like other jobs (off: they are protected)
     var recordUsage = true   // keep which apps were busy, in 10-minute slices, for the Battery tab
+    var stricterOnBattery = true   // on battery, slow jobs sooner (over 35% of a core for 30 seconds, or your own stricter value)
+    var drainAlerts = true   // warn when the battery goes down fast
+    var backgroundApps: [String] = []   // lower case: apps you want slowed whenever they are not in front
+
+    /// The stricter rule on battery.
+    var onBatteryRule: Config {
+        var c = self
+        c.threshold = min(threshold, Self.batteryThreshold)
+        c.sustain = min(sustain, Self.batterySamples)
+        return c
+    }
+    static let batteryThreshold = 35.0
+    static let batterySamples = 6
 
     /// The stricter rule used while Game & AI mode is on: over 25% of a core (or your own lower value) for 15 seconds.
     var boosted: Config {
@@ -35,6 +48,7 @@ struct Slowed: Codable {
     var since: Date? = nil      // when it was slowed (for the panel)
     var cpu: Int? = nil         // % of one core when it was slowed
     var manual: Bool? = nil     // slowed by you from the Activity window: not released just because it went quiet
+    var sticky: Bool? = nil     // on your "always slow in the background" list: kept slowed until it comes to the front
 }
 
 enum JobStatus {
@@ -69,6 +83,11 @@ struct ActivityRow: Identifiable {
     let canRestore: Bool
     let canProtect: Bool
     var memBytes: UInt64 = 0   // memory the process is responsible for (read only, shown in the Processes tab)
+    var watts: Double = 0      // energy it uses now, in watts (mostly processor work; read only)
+    var pShare: Double? = nil  // the part of its CPU time on the performance cores, 0...1
+    var stickyName: String? = nil      // what "Always slow in the background" adds (the app's name), if it may be added
+    var stickyEntry: String? = nil     // the entry on that list that covers it, if any
+    var quitBundle: String? = nil      // the app you may quit for it (its .app folder), if any
     var id: Int32 { pid }
 
     /// For sorting the Status column.
@@ -110,7 +129,17 @@ final class Engine {
     private let usage = UsageLog()
     private var boost: Boost?
     private var boostSeen: UInt64 = 0                // when the reason for Game & AI mode was last seen (uptime, ns)
-    private var trustCache: (pid: Int32, start: UInt64, app: TrustedApp?)?   // the app in front: is it one of yours (signature checked once)
+    private var trustCache: (pid: Int32, start: UInt64, app: TrustedApp?)?
+    private var prevEnergy: [Int32: (start: UInt64, e: ProcTable.Energy)] = [:]
+    private var lastWatts: [Int32: Double] = [:]
+    private var lastPShare: [Int32: Double] = [:]
+    private var onBattery = false
+    private var drainWatch = DrainWatch()
+    private var recentEnergy: [(date: Date, byApp: [String: Double])] = []   // joules per app, the last 15 minutes (for a drain warning)
+    private let ownBundle = Bundle.main.bundleURL.path
+
+    /// Called on the main queue when the battery is going down fast.
+    var onDrain: ((DrainAlert) -> Void)?   // the app in front: is it one of yours (signature checked once)
     /// Game & AI mode stays on this long after your app left the front, so a quick look at another window does not end it.
     private static let boostLinger: UInt64 = 20_000_000_000
 
@@ -145,11 +174,20 @@ final class Engine {
             if self.base.boostApps != cfg.boostApps { self.trustCache = nil }
             self.base = cfg
             if !cfg.boost || cfg.boostApps.isEmpty { self.setBoost(nil) }
-            self.cfg = self.boost != nil ? cfg.boosted : cfg
+            self.applyRules()
             self.extraProtected = protectedApps.map { $0.lowercased() }
             self.classifyCache.removeAll()
-            // Anything slowed that your list now protects goes back to normal.
+            // Anything slowed that your list now protects goes back to normal; so does anything kept slow by the
+            // "always slow in the background" list that is no longer on it.
             var changed = false
+            for (pid, info) in self.slowed where info.sticky == true {
+                let path = ProcTable.path(pid)
+                guard Policy.matchedUserEntry(path: path, extra: cfg.backgroundApps.map { $0.lowercased() }) == nil else { continue }
+                if ProcTable.sample(pid, wantCPU: false)?.start == info.start { ProcTable.setBackground(pid, false) }
+                self.slowed[pid] = nil; self.calm[pid] = nil; self.busy[pid] = nil
+                self.log.write("NORMAL", "\(info.name) (pid \(pid)) is no longer on your always-slow list")
+                changed = true
+            }
             for (pid, info) in self.slowed {
                 let path = ProcTable.path(pid)
                 guard !path.isEmpty, Policy.classify(path: path, extra: self.extraProtected, allowAI: cfg.allowAI).verdict == .never else { continue }
@@ -283,7 +321,7 @@ final class Engine {
         releaseAllLocked(why)
         setBoost(nil)
         usage.flush()
-        prev = [:]; prevAt = 0; busy = [:]; calm = [:]; pathCache = [:]
+        prev = [:]; prevAt = 0; busy = [:]; calm = [:]; pathCache = [:]; prevEnergy = [:]; recentEnergy = []; drainWatch = DrainWatch()
         log.write("STOP", why)
     }
 
@@ -310,14 +348,18 @@ final class Engine {
 
         lastSnap = snap; lastPct = pct
         pathCache = pathCache.filter { snap[$0.key]?.start == $0.value.start }
+        measureEnergy(snap, seconds: seconds)
         let frontApp = NSWorkspace.shared.frontmostApplication
-        if base.recordUsage { recordUsage(snap, pct, front: frontApp, seconds: seconds) }
+        let energyByApp = energyPerApp(snap, seconds: seconds)
+        if base.recordUsage { recordUsage(snap, pct, front: frontApp, seconds: seconds, energy: energyByApp) }
         if base.boost { updateBoost(snap, front: frontApp, now: now) }
+        watchBattery(energyByApp)
         let inFront = frontChecker(snap)
 
         let held = Self.sleepAssertionHolders()
         var changed = releasePass(snap, pct, inFront)
         changed = slowPass(snap, pct, inFront, held) || changed
+        changed = backgroundPass(snap, inFront, held) || changed
         if changed { persistAndPublish() }
         if wantActivity { publishActivity(snap, pct, inFront, held) }
     }
@@ -339,8 +381,88 @@ final class Engine {
         return p
     }
 
+    /// Watts per process since the last sample, and the part of its CPU time on the performance cores.
+    private func measureEnergy(_ snap: [Int32: ProcSample], seconds: Double) {
+        let me = getuid()
+        var next: [Int32: (start: UInt64, e: ProcTable.Energy)] = [:]
+        var watts: [Int32: Double] = [:], share: [Int32: Double] = [:]
+        for (pid, s) in snap where s.uid == me {
+            guard let e = ProcTable.energy(pid) else { continue }
+            next[pid] = (s.start, e)
+            guard seconds > 0, let p = prevEnergy[pid], p.start == s.start, e.nanojoules >= p.e.nanojoules else { continue }
+            watts[pid] = Double(e.nanojoules - p.e.nanojoules) / 1e9 / seconds
+            let dt = e.time &- p.e.time, dp = e.pTime &- p.e.pTime
+            if e.time > p.e.time, dp <= dt { share[pid] = Double(dp) / Double(dt) }
+        }
+        prevEnergy = next; lastWatts = watts; lastPShare = share
+    }
+
+    /// Joules per app (helpers count as their app) in this sample.
+    private func energyPerApp(_ snap: [Int32: ProcSample], seconds: Double) -> [String: Double] {
+        var out: [String: Double] = [:]
+        for (pid, w) in lastWatts where w > 0.001 {
+            guard let start = snap[pid]?.start else { continue }
+            let path = cachedPath(pid, start)
+            guard !path.isEmpty else { continue }
+            out[Policy.appName(path: path), default: 0] += w * seconds
+        }
+        return out
+    }
+
+    /// On battery or not (for the stricter rule), and the fast-drain warning.
+    private func watchBattery(_ energyByApp: [String: Double]) {
+        guard let b = BatteryNow.read() else { return }
+        if onBattery != !b.onAC {
+            onBattery = !b.onAC
+            if base.stricterOnBattery { log.write("BATTERY", onBattery ? "on battery: stricter rule" : "on the charger: your rule") }
+            applyRules()
+        }
+        let now = Date()
+        recentEnergy.append((now, energyByApp))
+        recentEnergy.removeAll { now.timeIntervalSince($0.date) > 15 * 60 }
+        guard base.drainAlerts, let rate = drainWatch.add(now, percent: b.percent, onAC: b.onAC) else { return }
+        var total: [String: Double] = [:]
+        for r in recentEnergy { for (k, v) in r.byApp { total[k, default: 0] += v } }
+        let top = total.sorted { $0.value > $1.value }.prefix(3).map { plainText($0.key) }
+        log.write("DRAIN", String(format: "battery going down %.0f%% an hour; most energy: %@", rate, top.joined(separator: ", ")))
+        let alert = DrainAlert(perHour: rate, topApps: Array(top), date: now)
+        DispatchQueue.main.async { self.onDrain?(alert) }
+    }
+
+    /// The rule in force: yours, stricter on battery if you want that, and stricter still while Game & AI mode is on.
+    private func applyRules() {
+        var c = base
+        if onBattery && base.stricterOnBattery { c = c.onBatteryRule }
+        if boost != nil { c = c.boosted }
+        cfg = c
+    }
+
+    /// Apps on your "always slow in the background" list: slowed as soon as they are not in front, whether busy or not, and given
+    /// back when they come to the front (or you restore one). Never: protected programs, anything keeping the Mac awake (playback,
+    /// a call), and nothing at all in Observe only.
+    private func backgroundPass(_ snap: [Int32: ProcSample], _ inFront: (Int32) -> Bool, _ held: Set<Int32>) -> Bool {
+        let list = cfg.backgroundApps.map { $0.lowercased() }
+        guard !list.isEmpty else { return false }
+        var changed = false
+        let me = getuid(), mine = getpid()
+        for (pid, s) in snap where s.uid == me && pid != mine && slowed[pid] == nil && !s.isBackground && ignored[pid] != s.start {
+            let path = cachedPath(pid, s.start)
+            guard !path.isEmpty, Policy.matchedUserEntry(path: path, extra: list) != nil, classify(path).verdict != .never,
+                  !inFront(pid), !held.contains(pid) else { continue }
+            let name = (path as NSString).lastPathComponent
+            if cfg.dryRun {
+                if announced.insert(pid).inserted { log.write("WOULD", "slow \(name) (pid \(pid)) in the background: on your always-slow list") }
+            } else if ProcTable.setBackground(pid, true) {
+                slowed[pid] = Slowed(pid: pid, start: s.start, name: name, since: Date(), cpu: nil, manual: nil, sticky: true)
+                log.write("SLOWED", "\(name) (pid \(pid)) in the background: on your always-slow list")
+                changed = true
+            }
+        }
+        return changed
+    }
+
     /// Adds this sample to the usage record: CPU seconds per app (helpers count as their app) and the app in front.
-    private func recordUsage(_ snap: [Int32: ProcSample], _ pct: [Int32: Double], front: NSRunningApplication?, seconds: Double) {
+    private func recordUsage(_ snap: [Int32: ProcSample], _ pct: [Int32: Double], front: NSRunningApplication?, seconds: Double, energy: [String: Double]) {
         var byApp: [String: Double] = [:]
         for (pid, p) in pct where p >= 0.5 {
             guard let start = snap[pid]?.start else { continue }
@@ -348,7 +470,7 @@ final class Engine {
             guard !path.isEmpty else { continue }
             byApp[Policy.appName(path: path), default: 0] += p / 100 * seconds
         }
-        usage.add(cpu: byApp, front: front?.localizedName, seconds: seconds)
+        usage.add(cpu: byApp, front: front?.localizedName, seconds: seconds, energy: energy)
     }
 
     /// Game & AI mode: on while one of the apps you chose is in front, and for 20 seconds after. Nothing a program says about itself
@@ -377,7 +499,7 @@ final class Engine {
         guard b != boost else { return }
         let was = boost
         boost = b
-        cfg = b != nil ? base.boosted : base
+        applyRules()
         if let b = b {
             log.write("BOOST", "on: \(b.name) in front (your app, signature checked); others slowed over \(Int(cfg.threshold))% for \(cfg.sustain * Int(cfg.interval))s")
         } else if was != nil {
@@ -420,7 +542,8 @@ final class Engine {
             let status: JobStatus, detail: String
             if let info = slowed[pid] {
                 status = .slowed
-                detail = info.since.map { tr("Slowed %@", ago($0)) } ?? tr("Low priority")
+                detail = info.sticky == true ? tr("Slowed while in the background (your list)")
+                    : (info.since.map { tr("Slowed %@", ago($0)) } ?? tr("Low priority"))
             } else if front {
                 (status, detail) = (.leftAlone, tr("In front, never slowed"))
             } else if verdict == .never {
@@ -456,10 +579,14 @@ final class Engine {
                 access = .confirm
                 confirm = tr("It is keeping the Mac awake (playback, a call or a download). Slowing it can interrupt that. You can restore it at any time.")
             }
+            let bgList = cfg.backgroundApps.map { $0.lowercased() }
+            let stickyEntry = bgList.isEmpty ? nil : Policy.matchedUserEntry(path: path, extra: bgList)
             rows.append(ActivityRow(pid: pid, start: s.start, name: name, protectName: Policy.appName(path: path), userEntry: userEntry,
                                     cpu: p, status: status, detail: detail, access: access, confirmText: confirm, lockReason: lock,
                                     canRestore: slowed[pid] != nil, canProtect: userEntry == nil && verdict != .never && !path.isEmpty,
-                                    memBytes: ProcTable.memoryFootprint(pid) ?? 0))
+                                    memBytes: ProcTable.memoryFootprint(pid) ?? 0, watts: lastWatts[pid] ?? 0, pShare: lastPShare[pid],
+                                    stickyName: (verdict == .never || path.isEmpty || stickyEntry != nil) ? nil : Policy.appName(path: path),
+                                    stickyEntry: stickyEntry, quitBundle: AppControl.quittableBundle(path: path, ownBundle: ownBundle)))
         }
         rows.sort { $0.cpu > $1.cpu }
         let total = own.count
@@ -478,7 +605,7 @@ final class Engine {
             }
             calm[pid] = (pct[pid] ?? 0) < cfg.threshold * cfg.calmFactor ? (calm[pid] ?? 0) + 1 : 0
             if inFront(pid) { why = "now in the foreground" }
-            else if info.manual != true, (calm[pid] ?? 0) >= cfg.sustain { why = "calmed down" }
+            else if info.manual != true, info.sticky != true, (calm[pid] ?? 0) >= cfg.sustain { why = "calmed down" }
             if let why = why {
                 ProcTable.setBackground(pid, false)
                 slowed[pid] = nil; calm[pid] = nil; busy[pid] = nil; changed = true

@@ -68,6 +68,19 @@ enum ProcTable {
         return r == 0 ? info.ri_phys_footprint : nil
     }
 
+    /// Energy macOS has counted for a process so far (nanojoules; mostly processor work, not the screen), and how much of its CPU
+    /// time ran on the performance cores. Public API (`proc_pid_rusage`, RUSAGE_INFO_V6). nil for other users' processes.
+    struct Energy { var nanojoules: UInt64; var pTime: UInt64; var time: UInt64 }
+
+    static func energy(_ pid: Int32) -> Energy? {
+        var info = rusage_info_v6()
+        let r = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V6, $0) }
+        }
+        guard r == 0 else { return nil }
+        return Energy(nanojoules: info.ri_energy_nj, pTime: info.ri_user_ptime &+ info.ri_system_ptime, time: info.ri_user_time &+ info.ri_system_time)
+    }
+
     static func path(_ pid: Int32) -> String {
         var buf = [CChar](repeating: 0, count: 4096)
         return proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : ""

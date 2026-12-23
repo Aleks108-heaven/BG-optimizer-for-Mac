@@ -31,3 +31,5 @@
 
 "wake count.one" = "%d time, %@ awake in all.";
 "wake count.other" = "%d times, %@ awake in all.";
+"items.one" = "%d item";
+"items.other" = "%d items";

@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import ServiceManagement
 import SwiftUI
+import UserNotifications
 
 var signalSources: [DispatchSourceSignal] = []
 
@@ -62,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         activity.logProvider = { [weak self] in self?.log.tail(200) ?? "" }
         engine.onNotice = { [weak self] text, isError in self?.activity.showNotice(text, error: isError) }
         engine.onBoost = { [weak self] b in self?.model.boost = b; self?.activity.boost = b }
+        engine.onDrain = { [weak self] alert in self?.model.drainAlert = alert; self?.postDrainNotification(alert) }
         model.onEnabled = { [weak self] on in
             guard let self = self else { return }
             if on { self.engine.start() } else { self.engine.stop(); self.model.slowed = [] }
@@ -86,7 +88,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             giveBack: { [weak self] in self?.engine.releaseAll() },
             openSettings: { [weak self] in self?.popover.performClose(nil); self?.showSettings() },
             openActivity: { [weak self] in self?.popover.performClose(nil); self?.showActivity() },
-            quit: { NSApp.terminate(nil) })
+            quit: { NSApp.terminate(nil) },
+            openBatterySettings: { [weak self] in self?.popover.performClose(nil); Self.openBatterySettings() },
+            showEnergy: { [weak self] in self?.popover.performClose(nil); self?.showEnergy() },
+            dismissDrain: { [weak self] in self?.model.drainAlert = nil })
         let host = NSHostingController(rootView: PanelView(model: model, actions: actions))
         host.sizingOptions = [.preferredContentSize]
         popover.contentViewController = host
@@ -273,6 +278,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                     case .askToSlow: self.activity.pending = row
                     case .protect(let name): self.protectApp(name)
                     case .unprotect(let name): self.unprotectApp(name)
+                    case .alwaysSlow(let name): self.setAlwaysSlow(name, true)
+                    case .stopAlwaysSlow(let name): self.setAlwaysSlow(name, false)
+                    case .quit(let bundle): self.activity.pendingQuit = bundle
+                    case .showStartup(let name): self.activity.select(.startup); self.activity.query = name
                     case .none: break
                     }
                 }
@@ -286,6 +295,87 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     /// "Never slow this app": adds it to your protected list (Settings > Protected apps). The engine releases it if it was slowed.
+    /// Add an app to, or take it off, "always slow in the background".
+    private func setAlwaysSlow(_ name: String, _ on: Bool) {
+        var s = model.settings
+        if on {
+            guard !name.isEmpty, !s.backgroundApps.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) else { return }
+            s.backgroundApps.append(name)
+        } else {
+            s.backgroundApps.removeAll { $0.caseInsensitiveCompare(name) == .orderedSame }
+        }
+        model.settings = s
+        log.write("ALWAYS", "\(name) \(on ? "added to" : "removed from") the always-slow-in-the-background list")
+        activity.showNotice(on ? tr("“%@” will be slowed whenever it is not in front.", name) : tr("“%@” is no longer slowed in the background.", name), error: false)
+    }
+
+    /// Quit an app the way ⌘Q does (it may ask to save), after you confirmed. Never forced. Checked again here: it must still be
+    /// running from that bundle, and the bundle must still be one this app lets you quit.
+    private func quitApp(_ bundle: String) {
+        let own = Bundle.main.bundleURL.path
+        guard AppControl.quittableBundle(path: bundle + "/Contents", ownBundle: own) == bundle,
+              let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleURL?.standardizedFileURL.path == bundle }) else {
+            activity.showNotice(tr("That app is not running any more, or cannot be quit from here."), error: true); return
+        }
+        let name = plainText(app.localizedName ?? ((bundle as NSString).lastPathComponent as NSString).deletingPathExtension)
+        log.write("QUIT", "asked \(name) to quit, like Command-Q (you confirmed)")
+        guard app.terminate() else { activity.showNotice(tr("macOS did not pass the request on to “%@”.", name), error: true); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            if app.isTerminated { self?.activity.showNotice(tr("Quit “%@”.", name), error: false) }
+            else { self?.activity.showNotice(tr("“%@” is still open: it may be asking you to save something.", name), error: false) }
+        }
+    }
+
+    /// Several Storage items to the Trash, one by one; each goes through every rule again. Then one summary.
+    private func trashStorageItems(_ items: [StorageItem]) {
+        let observeOnly = model.settings.observeOnly
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let ctx = StorageScanner.currentContext()
+            var moved = 0, skipped = 0, bytes: Int64 = 0
+            for item in items {
+                do {
+                    let b = try StorageAction.moveToTrash(path: item.path, observeOnly: observeOnly, ctx: ctx)
+                    moved += 1; bytes += b ?? 0
+                    self?.log.write("STORAGE", "\(item.path) moved to the Trash by you (safe cleanup)")
+                } catch {
+                    skipped += 1
+                    self?.log.write("REFUSED", "storage \(item.path): safe cleanup skipped it")
+                }
+            }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+                self.activity.showNotice(skipped == 0 ? tr("Moved %d items (%@) to the Trash.", moved, size)
+                                                      : tr("Moved %d items (%@) to the Trash; %d skipped (in use or changed).", moved, size, skipped), error: skipped > 0 && moved == 0)
+                self.activity.refreshStorage()
+            }
+        }
+    }
+
+    /// System Settings > Battery, where Low Power Mode is switched on (this app never changes it itself).
+    static func openBatterySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Battery-Settings.extension") { NSWorkspace.shared.open(url) }
+    }
+
+    /// The Processes tab, busiest by energy first.
+    private func showEnergy() {
+        showActivity()
+        activity.select(.processes)
+        activity.sortOrder = [KeyPathComparator(\ActivityRow.watts, order: .reverse)]
+    }
+
+    /// The fast-drain warning as a macOS notification too (asked for once; if you say no, the panel still shows it).
+    private func postDrainNotification(_ alert: DrainAlert) {
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert]) { granted, _ in
+            guard granted else { return }
+            let c = UNMutableNotificationContent()
+            c.title = tr("Battery going down fast")
+            c.body = tr("About %d%% an hour.", Int(alert.perHour.rounded())) + (alert.topApps.isEmpty ? "" : " " + tr("Most energy: %@.", alert.topApps.joined(separator: ", ")))
+            center.add(UNNotificationRequest(identifier: "bgopt.drain", content: c, trigger: nil))
+        }
+    }
+
     private func protectApp(_ name: String) {
         var s = model.settings
         guard !name.isEmpty, !s.protectedApps.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) else { return }
@@ -399,6 +489,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 setStartup: { [weak self] item, on in self?.setStartup(item, on) },
                 openLoginSettings: { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension")!) },
                 trashStorage: { [weak self] item in self?.trashStorage(item) },
+                trashMany: { [weak self] items in self?.trashStorageItems(items) },
+                quitApp: { [weak self] bundle in self?.quitApp(bundle) },
                 revealStorage: { item in
                     let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library").path
                     if item.path.hasPrefix(home + "/") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)]) }
@@ -623,6 +715,7 @@ func snapshotPanel(prefix: String) -> Never {
         ("observe-light", AppModel(previewEnabled: true, observeOnly: true), .aqua),
         ("boost-light", { let m = AppModel(previewEnabled: true, slowed: jobs); m.boost = Boost(name: "Baldur's Gate 3"); return m }(), .aqua),
         ("boost-dark", { let m = AppModel(previewEnabled: true); m.boost = Boost(name: "LM Studio"); return m }(), .darkAqua),
+        ("drain-light", { let m = AppModel(previewEnabled: true); m.drainAlert = DrainAlert(perHour: 24, topApps: ["Microsoft Edge", "Code"], date: Date()); return m }(), .aqua),
     ]
     for (name, model, appearance) in cases {
         let host = NSHostingView(rootView: PanelView(model: model, actions: noop))
@@ -679,7 +772,8 @@ func snapshotActivityAndWelcome(prefix: String) -> Never {
     func row(_ pid: Int32, _ name: String, _ cpu: Double, _ status: JobStatus, _ detail: String,
              access: ManualAccess = .ok, lock: String? = nil, restore: Bool = false, protect: Bool = true, entry: String? = nil, mem: Double = 80) -> ActivityRow {
         ActivityRow(pid: pid, start: 1, name: name, protectName: name, userEntry: entry, cpu: cpu, status: status, detail: detail, access: access,
-                    confirmText: nil, lockReason: lock, canRestore: restore, canProtect: protect, memBytes: UInt64(mem * 1e6))
+                    confirmText: nil, lockReason: lock, canRestore: restore, canProtect: protect, memBytes: UInt64(mem * 1e6),
+                    watts: cpu / 40, pShare: cpu > 50 ? 0.85 : 0.2)
     }
     let rows = [
         row(1, "HandBrakeCLI", 96, .slowed, tr("Slowed %@", ago(Date().addingTimeInterval(-240))), access: .locked, restore: true),
@@ -802,9 +896,11 @@ func snapshotActivityAndWelcome(prefix: String) -> Never {
         + (0..<60).map { PowerActivity(date: weekStart.addingTimeInterval(4 * 86_400 + 18.3 * 3600 + Double($0) * 600), process: "mDNSResponder") }
     let usage = stride(from: 13.5, to: 18, by: 1.0 / 6).map { h -> UsageBucket in
         UsageBucket(t: Int(day5.addingTimeInterval(h * 3600).timeIntervalSince1970) / 600 * 600,
-                    c: ["Xcode": 150, "Safari": 40, "ollama": h > 15 && h < 16 ? 420 : 0, "mds_stores": 12], f: ["Xcode": 420, "Safari": 180])
+                    c: ["Xcode": 150, "Safari": 40, "ollama": h > 15 && h < 16 ? 420 : 0, "mds_stores": 12], f: ["Xcode": 420, "Safari": 180],
+                    e: ["Xcode": 900, "Safari": 300, "ollama": h > 15 && h < 16 ? 2400 : 0])
     }
-    let powerHistory = PowerAnalysis.history(events: week, now: (Date(), 83, false), logRead: true, holds: holds, activity: acts, usage: usage)
+    var powerHistory = PowerAnalysis.history(events: week, now: (Date(), 83, false), logRead: true, holds: holds, activity: acts, usage: usage)
+    powerHistory.batteryWh = 47.2
     let openTwo = Set(powerHistory.sessions.filter { $0.end > day5.addingTimeInterval(13 * 3600) && $0.start < day5.addingTimeInterval(19 * 3600) }
         .prefix(2).map { $0.start.timeIntervalSince1970 })
     render(ActivityView(model: ActivityModel(rows: rows, system: status, engineOn: true, tab: .battery, power: powerHistory, openSessions: openTwo), actions: noActions), size: size, appearance: .aqua, to: "\(prefix)-activity-battery.png")

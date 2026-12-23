@@ -20,7 +20,7 @@ BGOPT_LOG_DIR="$W/log" "$W/T.app/Contents/MacOS/BGOptimizer" --selftest-window >
 PID=$!
 for _ in $(seq 1 150); do kill -0 "$PID" 2>/dev/null || break; sleep 1; done      # the app waits for each step, so a slow machine takes longer
 if kill -0 "$PID" 2>/dev/null; then echo "FAIL: the app did not finish the test in 150 s"; return 1; fi
-LOG="$W/log/actions.log"; FAIL=0
+LOG="$W/log/actions.log"; FAIL=0; [ -n "${SELFTEST_DUMP:-}" ] && cut -c1-170 "$LOG" >&2
 expect() { if grep -E "SELFTEST $1" "$LOG" | grep -qE "$2"; then echo "  pass $3"; else echo "  FAIL $3"; grep "SELFTEST $1" "$LOG" | cut -c1-200; FAIL=1; fi; }
 expect "start" "accessory" "starts as a menu-bar-only app"
 expect "Startup tab loaded" "regular.*refreshTimer=true, engineBuildsRows=true" "window open: Dock icon, refreshing, rows being built"
