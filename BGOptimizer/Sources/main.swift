@@ -960,6 +960,7 @@ func snapshotActivityAndWelcome(prefix: String) -> Never {
     render(ActivityView(model: ActivityModel(rows: rows, system: status, engineOn: true, boost: Boost(name: "LM Studio")), actions: noActions), size: size, appearance: .aqua, to: "\(prefix)-activity-boost.png")
     render(ActivityView(model: ActivityModel(rows: rows, system: status, engineOn: true, tab: .battery, power: PowerHistory(logRead: false)), actions: noActions), size: size, appearance: .aqua, to: "\(prefix)-activity-battery-unavailable.png")
     render(ActivityView(model: ActivityModel(rows: rows, system: status, engineOn: true, tab: .battery, power: PowerHistoryReader.read()), actions: noActions), size: size, appearance: .aqua, to: "\(prefix)-activity-battery-real.png")   // this Mac's own power log
+    render(ActivityView(model: ActivityModel(rows: rows, system: status, engineOn: true, tab: .security, security: SecurityReport.read()), actions: noActions), size: size, appearance: .aqua, to: "\(prefix)-activity-security-real.png")   // this Mac, read only
     let small = NSSize(width: 600, height: 440)      // about the smallest size the window can be made: the table must still have room
     render(ActivityView(model: ActivityModel(rows: rows, system: status, engineOn: true), actions: noActions), size: small, appearance: .aqua, to: "\(prefix)-activity-small.png")
     render(ActivityView(model: ActivityModel(rows: rows, system: status, engineOn: true, tab: .drivers, drivers: drivers), actions: noActions), size: small, appearance: .aqua, to: "\(prefix)-activity-drivers-small.png")

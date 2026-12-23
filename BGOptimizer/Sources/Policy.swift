@@ -54,7 +54,11 @@ enum Policy {
         if matches(comps, extra) { return (.never, trkey("On your protected list")) }
         if !allowAI && matches(comps, aiHosts) { return (.never, trkey("Local AI host")) }
         if matches(comps, systemNames) { return (.never, trkey("System or this app")) }
-        if looksLikeSecurityTool(lower) { return (.never, trkey("Security tool")) }
+        if looksLikeSecurityTool(lower) {
+            // a real security tool is signed by its maker; one that only names itself like one is not protected (SECURITY-REVIEW S-62)
+            if signatureCheck(path) { return (.never, trkey("Security tool")) }
+            return (.ok, trkey("Named like a security tool, but not signed by an identified developer"))
+        }
         if systemPrefixes.contains(where: { path.hasPrefix($0) }) {
             return systemWorkersOK.contains(comps.last ?? "") ? (.ok, "") : (.never, trkey("System process"))
         }
@@ -81,9 +85,27 @@ enum Policy {
         securityTools.contains { startsWord(lower, $0) }
     }
 
-    /// Is this text (a label, a path, a name) a known security tool? Used to keep them out of every kind of change.
+    /// Is this text (a label, a path, a name) a known security tool's NAME? Used where there is no program to check (on the safe side).
     static func isSecurityTool(_ text: String) -> Bool {
         looksLikeSecurityTool(text.lowercased())
+    }
+
+    /// Is the program at this path signed by an identified developer? The app checks the real signature; tests may replace it.
+    static var signatureCheck: (String) -> Bool = { CodeIdentity.isIdentifiedDeveloper(path: $0) }
+
+    /// A security tool we keep out of every change: its name says so AND its program is signed by an identified developer. A
+    /// program that only names itself like one (malware hiding behind a famous name) is a look-alike: not protected, and flagged.
+    /// With no program to check (a label only), the name alone counts, on the safe side.
+    static func isGenuineSecurityTool(_ text: String, program: String?) -> Bool {
+        guard looksLikeSecurityTool(text.lowercased()) else { return false }
+        guard let p = program, p.hasPrefix("/") else { return true }
+        return signatureCheck(p)
+    }
+
+    /// Named like a security tool, but its program is not signed by an identified developer.
+    static func isLookAlikeSecurityTool(_ text: String, program: String?) -> Bool {
+        guard looksLikeSecurityTool(text.lowercased()), let p = program, p.hasPrefix("/") else { return false }
+        return !signatureCheck(p)
     }
 
     /// The name "Never slow this app" adds to your list: the outermost app in the path ("Google Chrome" for all its helpers),

@@ -29,6 +29,7 @@ struct StartupItem: Identifiable {
     let control: StartupControl
     let plistPath: String?
     var restartsItself = false       // KeepAlive: macOS starts it again whenever it is quit
+    var lookAlike = false            // named like a security tool, but its program is not signed by an identified developer
     var id: String { "\(kind)-\(label)" }
 
     var kindRank: Int {
@@ -194,13 +195,14 @@ enum StartupReader {
                 let control: StartupControl
                 if !StartupControlAction.isPlainLabel(a.label) { control = .locked(trkey("Its label has unusual characters, so it is not changed here")) }
                 else if a.label == ownID { control = .locked(trkey("This app: use Launch at login in Settings")) }
-                else if isSecurityTool(a.label + " " + (a.program ?? "") + " " + name) { control = .locked(trkey("Security tool")) }
+                else if Policy.isGenuineSecurityTool(a.label + " " + (a.program ?? "") + " " + name, program: a.program) { control = .locked(trkey("Security tool")) }
                 else if kind != .systemDaemon && allowed == false { control = .settingsOnly(trkey("Switched off in System Settings: turn it back on there")) }
                 else if kind != .systemDaemon { control = .toggle }            // agents run in your session: yours to switch, for you only
                 else { control = .settingsOnly(trkey("Needs an administrator: use System Settings")) }
                 let isRunning: Bool? = kind != .systemDaemon ? (running[a.label].map { $0 != nil } ?? false) : nil
                 items.append(StartupItem(label: a.label, name: name, developer: rec?.developer, kind: kind, startsWhen: a.startsWhen,
-                                         enabled: enabled, running: isRunning, control: control, plistPath: a.path, restartsItself: a.keepAlive))
+                                         enabled: enabled, running: isRunning, control: control, plistPath: a.path, restartsItself: a.keepAlive,
+                                         lookAlike: Policy.isLookAlikeSecurityTool(a.label + " " + (a.program ?? "") + " " + name, program: a.program)))
                 seen.insert(a.label)
             }
         }
@@ -245,7 +247,7 @@ enum StartupControlAction {
         // 1. the label is plain text
         guard isPlainLabel(label) else { throw StartupError.notAllowed(trkey("That item cannot be changed here.")) }
         // 2. never macOS itself, security tools, or this app
-        if label.hasPrefix("com.apple.") || StartupReader.isSecurityTool(label) || label == (Bundle.main.bundleIdentifier ?? "com.alexxxela.bgoptimizer") {
+        if label.hasPrefix("com.apple.") || label == (Bundle.main.bundleIdentifier ?? "com.alexxxela.bgoptimizer") {
             throw StartupError.notAllowed(trkey("That item cannot be changed here."))
         }
         // 3. the plist is a real file inside YOUR LaunchAgents folder (symbolic links are resolved first), or an entry directly inside
@@ -260,7 +262,8 @@ enum StartupControlAction {
               let data = FileManager.default.contents(atPath: file),
               let d = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
               d["Label"] as? String == label else { throw StartupError.notAllowed(trkey("That item cannot be changed here.")) }
-        guard !StartupReader.isSecurityTool((d["Program"] as? String) ?? ((d["ProgramArguments"] as? [String])?.first ?? "")) else {
+        let program = (d["Program"] as? String) ?? (d["ProgramArguments"] as? [String])?.first
+        guard !Policy.isGenuineSecurityTool(label + " " + (program ?? ""), program: program) else {
             throw StartupError.notAllowed(trkey("That item cannot be changed here."))
         }
         // 4. launchd does the work. "disable" only prevents the next start; it does not stop or delete anything.

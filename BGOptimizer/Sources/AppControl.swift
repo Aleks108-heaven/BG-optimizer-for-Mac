@@ -26,7 +26,7 @@ enum AppControl {
     static func quittableBundle(path: String, ownBundle: String) -> String? {
         guard let bundle = appBundle(of: path), !bundle.isEmpty else { return nil }
         let macOS = ["/System/", "/usr/", "/sbin/", "/bin/", "/Library/Apple/"].contains { bundle.hasPrefix($0) }
-        guard !macOS, bundle != ownBundle, !Policy.isSecurityTool(bundle) else { return nil }
+        guard !macOS, bundle != ownBundle, !Policy.isGenuineSecurityTool(bundle, program: bundle) else { return nil }
         return bundle
     }
 }

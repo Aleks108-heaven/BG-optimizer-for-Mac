@@ -23,7 +23,7 @@ struct ActivityActions {
 
 /// State of the Activity window. The engine feeds `rows`; the Mac's own status is read here every 5 seconds while the window is open.
 final class ActivityModel: ObservableObject {
-    enum Tab: Int { case processes, fans, battery, startup, storage, log, drivers }
+    enum Tab: Int { case processes, fans, battery, startup, storage, log, drivers, security }
 
     @Published var tab: Tab = .processes
     @Published var rows: [ActivityRow] = []
@@ -47,6 +47,9 @@ final class ActivityModel: ObservableObject {
     @Published var showAllSensors = false       // list every sensor, not only the hottest of each group
     @Published var power: PowerHistory?         // nil until the power log has been read
     @Published var powerLoading = false
+    @Published var security: SecurityReport?    // nil until the Security tab has been read
+    @Published var securityLoading = false
+    @Published var showAllSigned = false        // list every app and program, not only the ones worth a look
     @Published var openSessions: Set<Double> = []   // Battery sessions showing their details (by start time, which survives a refresh)
     @Published var boost: Boost?                // Game & AI mode, while it is on
     @Published var drivers: [DriverItem] = []
@@ -84,7 +87,8 @@ final class ActivityModel: ObservableObject {
     /// For snapshots only.
     init(rows: [ActivityRow], system: SystemStatus, engineOn: Bool, tab: Tab = .processes, log: String = "", startup: [StartupItem] = [],
          storage: [StorageItem] = [], drivers: [DriverItem] = [], thermal: ThermalReadout? = nil, power: PowerHistory? = nil,
-         boost: Boost? = nil, openSessions: Set<Double> = []) {
+         boost: Boost? = nil, openSessions: Set<Double> = [], security: SecurityReport? = nil) {
+        self.security = security
         self.boost = boost
         self.openSessions = openSessions
         self.thermal = thermal
@@ -182,6 +186,26 @@ final class ActivityModel: ObservableObject {
         if t == .startup { refreshStartup() }
         if t == .storage { refreshStorage() }
         if t == .drivers { refreshDrivers() }
+        if t == .security { refreshSecurity() }
+    }
+
+    private let securityQueue = DispatchQueue(label: "bgopt.security")
+    private var securityToken = UUID()
+
+    /// Reading the Security tab takes a few seconds (every app's signature is checked), so it runs in the background, when the tab
+    /// is opened or Refresh is pressed.
+    func refreshSecurity() {
+        let token = UUID()
+        securityToken = token
+        securityLoading = true
+        securityQueue.async {
+            let report = SecurityReport.read()
+            DispatchQueue.main.async {
+                guard self.securityToken == token else { return }
+                self.security = report
+                self.securityLoading = false
+            }
+        }
     }
 
     private let driversQueue = DispatchQueue(label: "bgopt.drivers")
@@ -430,6 +454,7 @@ struct ActivityView: View {
                 case .drivers: driversView
                 case .storage: storageView
                 case .log: logView
+                case .security: securityView
                 }
             }
         }
@@ -606,6 +631,7 @@ struct ActivityView: View {
         Text(tr("Startup")).tag(ActivityModel.Tab.startup)
         Text(tr("Drivers")).tag(ActivityModel.Tab.drivers)
         Text(tr("Storage")).tag(ActivityModel.Tab.storage)
+        Text(tr("Security")).tag(ActivityModel.Tab.security)
         Text(tr("Log")).tag(ActivityModel.Tab.log)
     }
 
@@ -628,7 +654,7 @@ struct ActivityView: View {
 
     /// The hide-idle switch and the filter. They go on a second line when the window is too narrow for everything on one.
     @ViewBuilder private var viewOptions: some View {
-        if model.tab != .log && model.tab != .fans && model.tab != .battery {
+        if model.tab != .log && model.tab != .fans && model.tab != .battery && model.tab != .security {
             if model.tab == .processes { Toggle(tr("Hide idle processes"), isOn: $model.onlyActive).toggleStyle(.checkbox) }
             TextField(tr("Filter by name"), text: $model.query)
                 .textFieldStyle(.roundedBorder)
@@ -853,7 +879,11 @@ struct ActivityView: View {
                     }
                     .width(min: 170, ideal: 250)
                     TableColumn(tr("Starts")) { item in
-                        if item.restartsItself {
+                        if item.lookAlike {
+                            Label(tr("Look-alike security tool"), systemImage: "exclamationmark.octagon")
+                                .foregroundStyle(Color.warnInk).lineLimit(1)
+                                .help(tr("Named like a security tool, but not signed by an identified developer: real ones are. This app does not protect it."))
+                        } else if item.restartsItself {
                             Label(tr("Restarts itself"), systemImage: "arrow.clockwise")
                                 .foregroundStyle(Color.slowInk).lineLimit(1)
                                 .help(tr("macOS starts it again whenever it is quit (KeepAlive). Switch it off here to stop that."))
@@ -1530,6 +1560,148 @@ struct ActivityView: View {
         case .developer: return tr("Xcode builds them again the next time you build a project.")
         case .cache: return tr("Apps fill them again, which costs some time and energy the next time each app starts.")
         case .leftover: return ""
+        }
+    }
+
+    // MARK: security
+
+    private func protectionCard(_ p: Protection) -> some View {
+        let look: (icon: String, ink: Color, word: String)
+        switch p.state {
+        case .on: look = ("checkmark.shield", .calmInk, trkey("On"))
+        case .attention: look = ("exclamationmark.shield", .slowInk, trkey("Worth a look"))
+        case .off: look = ("xmark.shield", .warnInk, trkey("Off"))
+        case .unknown: look = ("questionmark.diamond", .neuInk, trkey("Unknown"))
+        }
+        return cardStyle(VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: look.icon).foregroundStyle(look.ink).accessibilityHidden(true)
+                Text(tr(p.id)).fontWeight(.semibold)
+                Spacer(minLength: 4)
+                Text(tr(look.word)).font(.caption.bold()).foregroundStyle(look.ink)
+            }
+            Text(p.detailArg.map { tr(p.detail, $0) } ?? tr(p.detail)).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if p.state != .on, let link = p.settings, let url = URL(string: link) {
+                Button(tr("Open settings…")) { NSWorkspace.shared.open(url) }.buttonStyle(.link).font(.caption)
+            }
+        })
+        .accessibilityElement(children: .combine)
+    }
+
+    private func signatureChip(_ item: SignedItem) -> some View {
+        let look: (label: String, bg: Color, ink: Color)
+        switch item.kind {
+        case .apple: look = (tr("Apple"), .calmBg, .calmInk)
+        case .appStore: look = (tr("App Store"), .calmBg, .calmInk)
+        case .developerID: look = (item.team.map { tr("Developer ID %@", $0) } ?? tr("Developer ID"), .neuBg, .neuInk)
+        case .adHoc: look = (tr("No developer ID"), .slowBg, .slowInk)
+        case .unsigned: look = (tr("Not signed"), .warnBg, .warnInk)
+        case .broken: look = (tr("Changed after signing"), .warnBg, .warnInk)
+        case .lookAlike: look = (tr("Look-alike security tool"), .warnBg, .warnInk)
+        }
+        return Text(look.label).font(.caption.bold()).foregroundStyle(look.ink).lineLimit(1)
+            .padding(.horizontal, 8).padding(.vertical, 2).background(Capsule().fill(look.bg))
+    }
+
+    private func signatureNote(_ k: SignatureKind) -> String {
+        switch k {
+        case .adHoc: return tr("Signed without a developer identity: built on a Mac (like this app) or made by hand. Fine if you know where it came from.")
+        case .unsigned: return tr("Not signed at all: macOS cannot tell who made it or whether it was changed.")
+        case .broken: return tr("Its program was changed after it was signed, or the signature does not check out. Reinstall it from its maker, or remove it.")
+        case .lookAlike: return tr("Named like a security tool, but not signed by an identified developer: real ones are. This app does not protect it.")
+        default: return ""
+        }
+    }
+
+    private func signedRow(_ item: SignedItem) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.name).fontWeight(.semibold).lineLimit(1).truncationMode(.tail)
+                Text(plainText(item.path)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                if item.kind.needsALook {
+                    Text(signatureNote(item.kind)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .help(plainText(item.path))
+            Spacer(minLength: 8)
+            Text(tr(item.place)).font(.caption).foregroundStyle(.secondary)
+            signatureChip(item)
+            Button { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)]) } label: { Image(systemName: "magnifyingglass") }
+                .buttonStyle(.borderless).help(tr("Show in Finder")).accessibilityLabel(tr("Show %@ in Finder", item.name))
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(nsColor: .separatorColor)))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func netRow(_ n: NetUse) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(n.name).fontWeight(.semibold).lineLimit(1)
+                if !n.remotes.isEmpty {
+                    Text(tr("Talking to: %@", n.remotes.prefix(3).joined(separator: ", ") + (n.remotes.count > 3 ? " …" : "")))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).help(n.remotes.joined(separator: "\n"))
+                }
+            }
+            Spacer(minLength: 8)
+            if !n.listening.isEmpty {
+                Label(tr("Accepts incoming: %@", n.listening.prefix(3).joined(separator: ", ")), systemImage: "arrow.down.to.line")
+                    .font(.caption.bold()).foregroundStyle(Color.slowInk).lineLimit(1)
+                    .help(tr("It waits for other devices to connect to it. Normal for sharing, AirPlay or a server you run; worth a look otherwise."))
+            }
+            Text("↓ " + sizeText(n.bytesIn) + "   ↑ " + sizeText(n.bytesOut)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                .frame(minWidth: 130, alignment: .trailing)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var securityView: some View {
+        VStack(spacing: 0) {
+            InfoBanner(summary: tr("Read only: macOS's own protections, who signed the apps on this Mac, and which programs use the network."),
+                       details: tr("Read only: nothing here changes a setting, and nothing is sent anywhere; macOS's own tools are asked and their answers are shown. A signature says who made a program and that it was not changed since; it does not prove the program is harmless, so “Developer ID” is not a seal of approval. Programs worth a look are ones without an identified developer, changed after signing, or named like a security tool without being signed like one (malware sometimes hides behind a famous name). Network figures are what each program has received and sent since it started; the addresses it talks to and the ports it accepts connections on are shown for your own programs (macOS does not show other users’). Blocking connections needs a network filter from an identified developer, which this app is not; LuLu, free and open source, does that."),
+                       open: model.openBanners.contains(.security), toggle: { model.toggleBanner(.security) }) { EmptyView() }
+            if let r = model.security {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        Text(tr("macOS protections")).font(.headline)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 8)], alignment: .leading, spacing: 8) {
+                            ForEach(r.protections) { protectionCard($0) }
+                        }
+                        let worth = r.signed.filter { $0.kind.needsALook }
+                        HStack {
+                            Text(tr("Apps and startup programs")).font(.headline)
+                            Spacer()
+                            Toggle(tr("Show all"), isOn: $model.showAllSigned).toggleStyle(.checkbox)
+                        }
+                        .padding(.top, 10)
+                        Text(tr("%d checked; %d worth a look.", r.signed.count, worth.count)).font(.caption).foregroundStyle(.secondary)
+                        let shown = model.showAllSigned ? r.signed : worth
+                        if shown.isEmpty {
+                            emptyNote(tr("Every app and startup program is signed by Apple, the App Store or an identified developer."))
+                        }
+                        ForEach(shown) { signedRow($0) }
+                        Text(tr("Network")).font(.headline).padding(.top, 10)
+                        Text(tr("Received and sent since each program started. Addresses and incoming ports are shown for your own programs."))
+                            .font(.caption).foregroundStyle(.secondary)
+                        ForEach(r.network.prefix(40)) { netRow($0) }
+                    }
+                    .padding(.horizontal, 16).padding(.bottom, 8)
+                }
+            } else {
+                Text(tr("Checking protections, signatures and the network (a few seconds)…")).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            HStack {
+                Text(tr("Read only. Nothing here changes a setting or leaves this Mac.")).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if model.securityLoading { ProgressView().controlSize(.small) }
+                Button(tr("Refresh")) { model.refreshSecurity() }.buttonStyle(.link)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 8)
         }
     }
 

@@ -2,6 +2,9 @@
 // and older usage records still read. Nothing here changes anything on the Mac.
 import Foundation
 var failures = 0
+// Name recognition is tested on made-up paths, so treat every program as signed by its maker here; tests/security_test.swift checks
+// real signatures and look-alikes.
+Policy.signatureCheck = { _ in true }
 func check(_ ok: Bool, _ what: String) { print(ok ? "  pass" : "  FAIL", what); if !ok { failures += 1 } }
 
 // --- energy of a real process (this one) ---------------------------------------------------------------------------------------------

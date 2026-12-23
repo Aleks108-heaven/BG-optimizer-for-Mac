@@ -73,6 +73,9 @@ trust_test() {
   printf 'print("v2")\n' > "$W/tool2.swift"; swiftc -O "$W/tool2.swift" -o "$W/other-build" 2>&1 | grep error
   codesign --force --sign - "$W/trusted-tool" "$W/other-build" 2>/dev/null
   build trust tests/trust_test.swift "${CORE[@]}" Sources/Settings.swift && codesign --force --sign - "$W/trust.app" 2>/dev/null && "$W/trust.app/Contents/MacOS/t" "$W/trusted-tool" "$W/other-build"; }
+security_test() {
+  printf 'print("tool")\n' > "$W/sectool.swift"; swiftc -O "$W/sectool.swift" -o "$W/sectool" 2>&1 | grep error; codesign --force --sign - "$W/sectool" 2>/dev/null
+  build security tests/security_test.swift "${CORE[@]}" Sources/StartupItems.swift Sources/ToolRunner.swift Sources/SecurityAudit.swift && "$W/security.app/Contents/MacOS/t" "$W/sectool"; }
 energy_test() { build energy tests/energy_test.swift "${CORE[@]}" Sources/Settings.swift Sources/Storage.swift Sources/SafeCleanup.swift Sources/ToolRunner.swift Sources/PowerHistory.swift && "$W/energy.app/Contents/MacOS/t"; }
 usage_test() { build usage tests/usage_log_test.swift "${CORE[@]}" Sources/ToolRunner.swift Sources/PowerHistory.swift && "$W/usage.app/Contents/MacOS/t"; }
 thermal_test() { build thermal tests/thermal_test.swift "${CORE[@]}" Sources/Thermal.swift && "$W/thermal.app/Contents/MacOS/t"; }
@@ -100,6 +103,7 @@ section "drivers: reading, the decision for every kind of row, a real read" 300 
 section "administrator actions: what may be removed or switched, how a name reaches a command (never asks for a password)" 300 admin_test
 section "battery history: the power log's lines, sessions, drain, hostile input, a real read checked a second way" 300 power_test
 section "Game & AI mode trust: only apps you chose, by code signature; the admin switch is never saved" 300 trust_test
+section "security tab: protections, real signatures, look-alike security tools, network (read only)" 300 security_test
 section "energy, battery-aware rules, which apps may be quit, the safe-cleanup plan (nothing changed)" 300 energy_test
 section "usage record: slices, privacy, damaged lines, clearing (a stand-in folder)" 300 usage_test
 section "fans and temperatures: decoding, grouping, nonsense refused, a real read (read only)" 300 thermal_test

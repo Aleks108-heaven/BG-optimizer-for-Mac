@@ -21,9 +21,10 @@ enum Respawn {
         let list = launchList ?? StartupParsers.parseLaunchList(ToolRunner.run("/bin/launchctl", ["list"], timeout: 8).output)
         // only a plain label (a disguised one is never offered), never macOS's own, never a security tool's
         guard let label = list.first(where: { $0.value == pid })?.key, !label.hasPrefix("com.apple."),
-              StartupControlAction.isPlainLabel(label), !Policy.isSecurityTool(label) else { return nil }
+              StartupControlAction.isPlainLabel(label) else { return nil }
         for dir in agentDirs {
-            if let a = StartupReader.scan(dir).first(where: { $0.label == label && $0.keepAlive }), !Policy.isSecurityTool(a.program ?? "") {
+            if let a = StartupReader.scan(dir).first(where: { $0.label == label && $0.keepAlive }),
+               !Policy.isGenuineSecurityTool(label + " " + (a.program ?? ""), program: a.program) {     // a look-alike IS offered
                 return AgentRef(name: plainText(name), label: label, plistPath: a.path)
             }
         }

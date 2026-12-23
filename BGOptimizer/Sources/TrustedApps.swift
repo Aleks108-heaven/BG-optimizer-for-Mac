@@ -73,3 +73,65 @@ enum TrustedApps {
         }
     }
 }
+
+// MARK: - who signed it (for the Security tab, and to tell a real security tool from a look-alike)
+
+/// Who signed a program, from Apple's own signing rules. A signature says WHO made it and that it was not changed since; it does not
+/// say it is harmless.
+enum SignatureKind: Int, Comparable {
+    case broken        // signed, but changed since (or the signature does not check out)
+    case lookAlike     // named like a security tool, but not signed by an identified developer
+    case unsigned
+    case adHoc         // signed without a developer identity (built on a Mac, like this app; or a hand-made package)
+    case developerID   // an identified developer, outside the App Store
+    case appStore
+    case apple
+    static func < (a: SignatureKind, b: SignatureKind) -> Bool { a.rawValue < b.rawValue }
+    /// Worth a look: not from Apple, the App Store or an identified developer.
+    var needsALook: Bool { self <= .adHoc }
+}
+
+extension CodeIdentity {
+    private static func requirement(_ text: String) -> SecRequirement? {
+        var r: SecRequirement?
+        return SecRequirementCreateWithString(text as CFString, [], &r) == errSecSuccess ? r : nil
+    }
+    private static let appleReq = requirement("anchor apple")
+    private static let appStoreReq = requirement("anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.9] exists")
+    private static let developerIDReq = requirement("anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists")
+
+    /// The kind of signature, and the developer's Team ID if there is one. The program file is checked; an app's other files are not
+    /// hashed again (that takes minutes for large apps), so "changed since" catches a changed program, not a changed picture.
+    static func signature(of url: URL) -> (kind: SignatureKind, team: String?) {
+        var c: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &c) == errSecSuccess, let code = c else { return (.unsigned, nil) }
+        let flags = SecCSFlags(rawValue: kSecCSDoNotValidateResources)
+        let status = SecStaticCodeCheckValidity(code, flags, nil)
+        if status == errSecCSUnsigned { return (.unsigned, nil) }
+        guard status == errSecSuccess else { return (.broken, nil) }
+        var dict: CFDictionary?
+        SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &dict)
+        let team = ((dict as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        func meets(_ r: SecRequirement?) -> Bool { r.map { SecStaticCodeCheckValidity(code, flags, $0) == errSecSuccess } ?? false }
+        if meets(appleReq) { return (.apple, nil) }
+        if meets(appStoreReq) { return (.appStore, team) }
+        if meets(developerIDReq) { return (.developerID, team) }
+        return (.adHoc, team)
+    }
+
+    private static let cacheLock = NSLock()
+    private static var developerCache: [String: Bool] = [:]
+
+    /// Is this program signed by an identified developer (Developer ID or App Store), with its signature intact? Real security
+    /// tools are; a program that only names itself like one usually is not. Remembered per path (asked rarely, and it costs a few ms).
+    static func isIdentifiedDeveloper(path: String) -> Bool {
+        // remembered per path AND the file's modification time, so a program replaced at the same place is checked again
+        let mtime = ((try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let key = path + "|" + String(mtime)
+        cacheLock.lock(); if let hit = developerCache[key] { cacheLock.unlock(); return hit }; cacheLock.unlock()
+        let kind = signature(of: URL(fileURLWithPath: path)).kind
+        let ok = kind == .developerID || kind == .appStore
+        cacheLock.lock(); if developerCache.count > 2000 { developerCache.removeAll() }; developerCache[key] = ok; cacheLock.unlock()
+        return ok
+    }
+}
