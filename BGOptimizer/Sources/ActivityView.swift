@@ -1,5 +1,4 @@
 import AppKit
-import Charts
 import Combine
 import SwiftUI
 
@@ -45,6 +44,8 @@ final class ActivityModel: ObservableObject {
     @Published var showAllSensors = false       // list every sensor, not only the hottest of each group
     @Published var power: PowerHistory?         // nil until the power log has been read
     @Published var powerLoading = false
+    @Published var openSessions: Set<Double> = []   // Battery sessions showing their details (by start time, which survives a refresh)
+    @Published var boost: Boost?                // Game & AI mode, while it is on
     @Published var drivers: [DriverItem] = []
     @Published var driversLoading = false
     @Published var driversReadFailed = false    // macOS did not list the system extensions, so the list may be incomplete
@@ -75,7 +76,10 @@ final class ActivityModel: ObservableObject {
 
     /// For snapshots only.
     init(rows: [ActivityRow], system: SystemStatus, engineOn: Bool, tab: Tab = .processes, log: String = "", startup: [StartupItem] = [],
-         storage: [StorageItem] = [], drivers: [DriverItem] = [], thermal: ThermalReadout? = nil, power: PowerHistory? = nil) {
+         storage: [StorageItem] = [], drivers: [DriverItem] = [], thermal: ThermalReadout? = nil, power: PowerHistory? = nil,
+         boost: Boost? = nil, openSessions: Set<Double> = []) {
+        self.boost = boost
+        self.openSessions = openSessions
         self.thermal = thermal
         self.power = power
         self.startup = startup
@@ -152,6 +156,11 @@ final class ActivityModel: ObservableObject {
                 self.powerLoading = false
             }
         }
+    }
+
+    func toggleSession(_ s: PowerSession) {
+        let key = s.start.timeIntervalSince1970
+        if openSessions.contains(key) { openSessions.remove(key) } else { openSessions.insert(key) }
     }
 
     func toggleBanner(_ t: Tab) {
@@ -283,9 +292,10 @@ private struct Tile: View {
     let title: String
     let value: String
     let caption: String
-    var extra: String? = nil
+    var extra: String? = nil        // more detail, in the tooltip
     var level: Level = .ok
-    var wide = false                // caption and extra side by side (used for the battery)
+    var meter: Double? = nil        // 0...1: a thin bar under the value (how full or how busy)
+    var stripValue: String? = nil   // what the one-line strip shows, if not the value (the battery adds the time left)
 
     fileprivate var glyph: (String, Color) {
         switch level {
@@ -295,48 +305,38 @@ private struct Tile: View {
         }
     }
 
+    private var barColor: Color {
+        switch level {
+        case .ok: return Color.primary.opacity(0.45)
+        case .attention: return .slowInk
+        case .alert: return .warnInk
+        }
+    }
+
     var body: some View {
-        if wide { wideBody } else { normalBody }
-    }
-
-    private var wideBody: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title.uppercased(with: L10n.locale)).font(.caption2.bold()).foregroundStyle(.secondary)
-            HStack(alignment: .top, spacing: 24) {
-                HStack(spacing: 6) {
-                    Image(systemName: glyph.0).foregroundStyle(glyph.1).accessibilityHidden(true)
-                    Text(value).font(.title3.bold())
-                }
-                Text(caption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if let extra = extra {
-                    Text(extra).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        .multilineTextAlignment(.trailing)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                }
-            }
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(nsColor: .separatorColor)))
-        .accessibilityElement(children: .combine)
-    }
-
-    private var normalBody: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(title.uppercased(with: L10n.locale)).font(.caption2.bold()).foregroundStyle(.secondary)
-            HStack(spacing: 6) {
-                Image(systemName: glyph.0).foregroundStyle(glyph.1).accessibilityHidden(true)
-                Text(value).font(.title3.bold())
+            Text(title.uppercased(with: L10n.locale)).font(.caption2.bold()).foregroundStyle(.secondary).lineLimit(1)
+            HStack(spacing: 5) {
+                Image(systemName: glyph.0).font(.callout).foregroundStyle(glyph.1).accessibilityHidden(true)
+                Text(value).font(.headline).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
             }
-            Text(caption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let extra = extra { Text(extra).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            if let m = meter {
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color(nsColor: .quaternaryLabelColor))
+                        Capsule().fill(barColor).frame(width: max(3, g.size.width * CGFloat(min(max(m, 0), 1))))
+                    }
+                }
+                .frame(height: 4)
+                .accessibilityHidden(true)
+            }
+            Text(caption).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
         }
-        .padding(10)
+        .padding(.horizontal, 10).padding(.vertical, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(nsColor: .separatorColor)))
+        .help([caption, extra].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
         .accessibilityElement(children: .combine)
     }
 }
@@ -372,7 +372,7 @@ private struct StatusPill: View {
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: tile.glyph.0).foregroundStyle(tile.glyph.1).accessibilityHidden(true)
-            (Text(tile.title).foregroundColor(.secondary) + Text(" " + tile.value).bold())
+            (Text(tile.title).foregroundColor(.secondary) + Text(" " + (tile.stripValue ?? tile.value)).bold())
         }
         .font(.caption)
         .lineLimit(1)
@@ -405,8 +405,8 @@ struct ActivityView: View {
     @ObservedObject var model: ActivityModel
     let actions: ActivityActions
 
-    /// Below this height the big tiles would leave the table almost no room (the window can be made about 600 x 440).
-    private static let roomyHeight: CGFloat = 600
+    /// Below this height the tiles would leave the table too little room (the window can be made about 600 x 440).
+    private static let roomyHeight: CGFloat = 520
 
     var body: some View {
         GeometryReader { geo in
@@ -473,49 +473,52 @@ struct ActivityView: View {
 
     // MARK: tiles
 
+    /// One row of compact tiles (two rows of three in a narrow window). The longer wording of each is in its tooltip.
     @ViewBuilder private var tiles: some View {
         if let s = model.system {
-            VStack(spacing: 10) {
-                // Four across when there is room, two by two when the window is small.
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 10) { smallTiles(s) }
-                        .fixedSize(horizontal: false, vertical: true)       // all four take the height of the tallest
-                        .frame(minWidth: 700)
-                    VStack(spacing: 10) {
-                        HStack(alignment: .top, spacing: 10) { smallTiles(s, first: 2) }.fixedSize(horizontal: false, vertical: true)
-                        HStack(alignment: .top, spacing: 10) { smallTiles(s, first: 2, skip: 2) }.fixedSize(horizontal: false, vertical: true)
-                    }
+            let all = allTiles(s)
+            let half = (all.count + 1) / 2
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 8) { ForEach(Array(all.enumerated()), id: \.offset) { _, t in t } }
+                    .fixedSize(horizontal: false, vertical: true)       // all take the height of the tallest
+                    .frame(minWidth: 128 * CGFloat(all.count))
+                VStack(spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) { ForEach(Array(all.prefix(half).enumerated()), id: \.offset) { _, t in t } }
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .top, spacing: 8) { ForEach(Array(all.dropFirst(half).enumerated()), id: \.offset) { _, t in t } }
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                if let b = s.battery { batteryTile(b, s) }
             }
         } else {
-            Text(tr("Reading this Mac's status…")).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 70)
+            Text(tr("Reading this Mac's status…")).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 60)
         }
     }
 
-    /// CPU, memory, thermal, storage: all four, or `first` of them after skipping `skip`.
-    @ViewBuilder private func smallTiles(_ s: SystemStatus, first: Int = 4, skip: Int = 0) -> some View {
-        ForEach(Array(fourTiles(s).dropFirst(skip).prefix(first).enumerated()), id: \.offset) { _, tile in tile }
+    /// CPU, graphics (if macOS says), memory, thermal state, battery (if there is one), storage.
+    private func allTiles(_ s: SystemStatus) -> [Tile] {
+        var list = [Tile(title: tr("CPU load"), value: String(format: "%.0f%%", s.cpuLoad), caption: tr("across %d cores", s.cores),
+                         level: s.cpuLoad >= 90 ? .attention : .ok, meter: s.cpuLoad / 100)]
+        if let g = s.gpuLoad {
+            list.append(Tile(title: tr("Graphics"), value: String(format: "%.0f%%", g), caption: g >= 80 ? tr("Working hard") : tr("Graphics chip"),
+                             extra: tr("How busy the graphics chip is. Games and local AI models mostly use it."),
+                             level: g >= 90 ? .attention : .ok, meter: g / 100))
+        }
+        list.append(Tile(title: tr("Memory"), value: tr(s.pressure.label), caption: tr("%@ of %@ in use", gb(s.memoryUsedGB), gb(s.memoryTotalGB)),
+                         extra: s.pressure == .normal ? nil : tr("macOS is working to free memory"),
+                         level: s.pressure == .normal ? .ok : (s.pressure == .elevated ? .attention : .alert),
+                         meter: s.memoryTotalGB > 0 ? s.memoryUsedGB / s.memoryTotalGB : nil))
+        list.append(thermalTile(s))
+        if let b = s.battery { list.append(batteryTile(b, s)) }
+        list.append(Tile(title: tr("Storage"), value: tr("%@ free", gb(s.storageFreeGB)), caption: tr("of %@", gb(s.storageTotalGB)),
+                         level: s.storageFreeGB < 20 ? .attention : .ok,
+                         meter: s.storageTotalGB > 0 ? 1 - s.storageFreeGB / s.storageTotalGB : nil))
+        return list
     }
 
-    private func fourTiles(_ s: SystemStatus) -> [Tile] {
-        [
-            Tile(title: tr("CPU load"), value: String(format: "%.0f%%", s.cpuLoad), caption: tr("across %d cores", s.cores),
-                 level: s.cpuLoad >= 90 ? .attention : .ok),
-            Tile(title: tr("Memory"), value: tr(s.pressure.label), caption: tr("%@ of %@ in use", gb(s.memoryUsedGB), gb(s.memoryTotalGB)),
-                 extra: s.pressure == .normal ? nil : tr("macOS is working to free memory"),
-                 level: s.pressure == .normal ? .ok : (s.pressure == .elevated ? .attention : .alert)),
-            thermalTile(s),
-            Tile(title: tr("Storage"), value: tr("%@ free", gb(s.storageFreeGB)), caption: tr("of %@", gb(s.storageTotalGB)),
-                 level: s.storageFreeGB < 20 ? .attention : .ok),
-        ]
-    }
-
-    /// The same readings in one line (two when the window is narrow), for when the big tiles would push the table out of view.
-    /// The longer wording of each tile is in its tooltip. The battery line adds the time left, which is what you usually want from it.
+    /// The same readings in one line (two when the window is narrow), for when the tiles would push the table out of view.
     @ViewBuilder private var statusStrip: some View {
         if let s = model.system {
-            let pills = stripTiles(s)
+            let pills = allTiles(s)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 16) { ForEach(Array(pills.enumerated()), id: \.offset) { _, t in StatusPill(tile: t) }; Spacer(minLength: 0) }
                 VStack(alignment: .leading, spacing: 4) {
@@ -526,16 +529,6 @@ struct ActivityView: View {
         } else {
             Text(tr("Reading this Mac's status…")).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-
-    private func stripTiles(_ s: SystemStatus) -> [Tile] {
-        var list = fourTiles(s)
-        if let b = s.battery {
-            let t = batteryTile(b, s)
-            let left = (!b.onAC && !b.charging) ? b.minutesRemaining.map { " · " + duration($0) } : nil
-            list.append(Tile(title: t.title, value: t.value + (left ?? ""), caption: t.caption, extra: t.extra, level: t.level))
-        }
-        return list
     }
 
     private func thermalTile(_ s: SystemStatus) -> Tile {
@@ -550,19 +543,26 @@ struct ActivityView: View {
     }
 
     private func batteryTile(_ b: BatteryStatus, _ s: SystemStatus) -> Tile {
-        var state: String
-        if b.charging { state = tr("Charging") + (b.minutesRemaining.map { tr(", %@ to full", duration($0)) } ?? "") }
+        let state: String
+        if b.charging { state = b.minutesRemaining.map { tr("%@ to full", duration($0)) } ?? tr("Charging") }
         else if b.onAC { state = tr("Plugged in") }
-        else { state = tr("On battery") + (b.minutesRemaining.map { tr(", %@ left", duration($0)) } ?? "") }
-        if s.lowPowerMode { state += tr(". Low Power Mode on") }
-        var health: String?
-        if let h = b.health {
-            health = tr("Health: %@", healthText(h)) + (b.maxCapacity.map { tr(", %@ of original capacity", $0) } ?? "")
-                + (b.cycles.map { tr(", %d cycles", $0) } ?? "")
-        }
+        else { state = b.minutesRemaining.map { tr("%@ left", duration($0)) } ?? tr("On battery") }
+        var more: [String] = []
+        if s.lowPowerMode { more.append(tr("Low Power Mode on")) }
+        if let h = healthLine(b) { more.append(h) }
         let low = !b.onAC && b.percent <= 20
         let poor = b.health.map { $0 != "Good" && $0 != "Normal" } ?? false
-        return Tile(title: tr("Battery"), value: "\(b.percent)%", caption: state, extra: health, level: (low || poor) ? .attention : .ok, wide: true)
+        let left = (!b.onAC && !b.charging) ? b.minutesRemaining.map { " · " + duration($0) } : nil
+        return Tile(title: tr("Battery"), value: "\(b.percent)%", caption: state,
+                    extra: more.isEmpty ? nil : more.joined(separator: "\n"), level: (low || poor) ? .attention : .ok, meter: Double(b.percent) / 100,
+                    stripValue: "\(b.percent)%" + (left ?? ""))
+    }
+
+    /// "Health: Good, 85% of original capacity, 670 cycles", or nil if System Information has not said.
+    private func healthLine(_ b: BatteryStatus) -> String? {
+        guard let h = b.health else { return nil }
+        return tr("Health: %@", healthText(h)) + (b.maxCapacity.map { tr(", %@ of original capacity", $0) } ?? "")
+            + (b.cycles.map { tr(", %d cycles", $0) } ?? "")
     }
 
     // MARK: toolbar
@@ -639,6 +639,7 @@ struct ActivityView: View {
                     .foregroundStyle(Color.neuInk)
                     .padding(.horizontal, 16).padding(.bottom, 8)
             }
+            if let b = model.boost, model.engineOn { boostBanner(b) }
             if model.filtered.isEmpty {
                 Text(emptyMessage).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -674,6 +675,20 @@ struct ActivityView: View {
             }
             footer
         }
+    }
+
+    /// Game & AI mode is on: say why, and what it changes.
+    private func boostBanner(_ b: Boost) -> some View {
+        let why = b.kind == .game ? tr("%@ is in front", b.name) : tr("%@ is working", b.name)
+        return Label(tr("Game & AI mode: %@. Other background jobs are slowed sooner (over %d%% of a core for %d seconds); %@ itself is never slowed.",
+                        why, Int(Config.boostThreshold), Config.boostSamples * 5, b.name),
+                     systemImage: b.kind == .game ? "gamecontroller" : "cpu")
+            .font(.callout)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.protBg))
+            .foregroundStyle(Color.protInk)
+            .padding(.horizontal, 16).padding(.bottom, 8)
     }
 
     /// The "…" button of a row. The menu itself is a native popup opened at the mouse (see AppDelegate.showRowMenu);
@@ -1065,69 +1080,49 @@ struct ActivityView: View {
     private func stamp(_ d: Date) -> String { d.formatted(.dateTime.day().month(.abbreviated).hour().minute().locale(L10n.locale)) }
     private func clock(_ d: Date) -> String { d.formatted(.dateTime.hour().minute().locale(L10n.locale)) }
 
-    private func drainCard(awake: Bool, _ summary: DrainSummary?) -> some View {
-        cardStyle(VStack(alignment: .leading, spacing: 4) {
+    /// One half of the summary: the drain while awake or while asleep.
+    private func drainHalf(awake: Bool, _ summary: DrainSummary?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Image(systemName: awake ? "sun.max" : "moon.zzz").foregroundStyle(.secondary).accessibilityHidden(true)
                 Text((awake ? tr("Awake, on battery") : tr("Asleep, on battery")).uppercased(with: L10n.locale)).font(.caption2.bold()).foregroundStyle(.secondary)
             }
             if let m = summary {
-                Text(rateText(m.perHour)).font(.title2.bold()).monospacedDigit()
-                Text(m.hoursFromFull.map { tr("At this rate a full battery would last about %@.", spanText($0)) } ?? tr("No battery was lost in these sessions."))
-                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                Text(rateText(m.perHour)).font(.title3.bold()).monospacedDigit()
+                Text(m.hoursFromFull.map { tr("A full battery: about %@", spanText($0)) } ?? tr("No battery was lost in these sessions."))
+                    .font(.caption).fixedSize(horizontal: false, vertical: true)
                 Text(trPlural("power sessions", m.sessions, spanText(m.hours))).font(.caption).foregroundStyle(.secondary)
-                if !awake && m.briefWakes > 0 {
-                    Text(trPlural("brief wakes", m.briefWakes, shortSpan(m.briefWakeSeconds)) + (m.briefWakes >= 3
-                         ? " " + tr("That is about every %@.", duration(max(Int((m.hours * 60 / Double(m.briefWakes)).rounded()), 1))) : ""))
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
             } else {
-                Text("—").font(.title2.bold())
+                Text("—").font(.title3.bold())
                 Text(tr("Nothing measured yet: no stretch of at least 5 minutes on battery.")).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-        })
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .combine)
     }
 
-    private func powerChart(_ h: PowerHistory) -> some View {
-        let low = PowerAnalysis.chartFloor(h.points)
-        return Chart {
-            ForEach(h.sessions.filter { $0.state == .asleep }) { s in
-                RectangleMark(xStart: .value(tr("From"), s.start), xEnd: .value(tr("To"), s.end), yStart: .value("low", low), yEnd: .value("100", 100))
-                    .foregroundStyle(Color.protInk.opacity(0.14))
+    private func batterySummary(_ h: PowerHistory) -> some View {
+        cardStyle(VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 14) {
+                drainHalf(awake: true, h.awake)
+                Divider()
+                drainHalf(awake: false, h.asleep)
             }
-            ForEach(PowerAnalysis.gaps(in: h.points)) { g in
-                ForEach([g.from, g.to]) { p in
-                    LineMark(x: .value(tr("Time"), p.date), y: .value(tr("Battery"), p.percent), series: .value("run", 1_000_000 + g.id))
-                        .foregroundStyle(by: .value(tr("Power"), tr("No reading")))
-                        .lineStyle(StrokeStyle(lineWidth: 2, dash: [5, 3]))
+            .fixedSize(horizontal: false, vertical: true)
+            let slower: String? = {
+                guard let a = h.awake, let z = h.asleep, a.points >= 3, z.points >= 3, z.perHour > 0, a.perHour / z.perHour >= 2 else { return nil }
+                return trPlural("times slower", Int((a.perHour / z.perHour).rounded()))
+            }()
+            let health = model.system?.battery.flatMap { healthLine($0) }
+            if slower != nil || health != nil {
+                Divider()
+                VStack(alignment: .leading, spacing: 2) {
+                    if let t = slower { Label(t, systemImage: "moon.zzz").font(.caption).foregroundStyle(.secondary) }
+                    if let t = health { Label(t, systemImage: "heart").font(.caption).foregroundStyle(.secondary) }
                 }
             }
-            ForEach(h.points) { p in
-                LineMark(x: .value(tr("Time"), p.date), y: .value(tr("Battery"), p.percent), series: .value("run", p.run))
-                    .foregroundStyle(by: .value(tr("Power"), p.onAC ? tr("Plugged in") : tr("On battery")))
-            }
-        }
-        .chartYScale(domain: low...100)
-        .chartYAxis {
-            AxisMarks(values: [0, 25, 50, 75, 100].filter { $0 >= low }) { v in
-                AxisGridLine()
-                AxisValueLabel(anchor: .leading) { if let n = v.as(Int.self) { Text("\(n)%") } }
-            }
-        }
-        .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: 6)) { _ in
-                AxisGridLine()
-                AxisTick()
-                AxisValueLabel(format: .dateTime.month(.abbreviated).day().locale(L10n.locale), anchor: .topLeading)
-            }
-        }
-        .chartForegroundStyleScale([tr("On battery"): Color.primary, tr("Plugged in"): Color.calmInk, tr("No reading"): Color.primary.opacity(0.55)])
-        .chartLegend(position: .top, alignment: .leading)
-        .environment(\.locale, L10n.locale)
-        .frame(height: 170)
-        .accessibilityLabel(tr("Battery percentage over time, with the periods asleep shaded"))
+        })
     }
 
     private func sessionChip(_ s: PowerSession) -> some View {
@@ -1137,14 +1132,73 @@ struct ActivityView: View {
             Text(awake ? tr("Awake") : tr("Asleep")).font(.caption.bold())
         }
         .foregroundStyle(awake ? Color.neuInk : Color.protInk)
-        .padding(.horizontal, 9).padding(.vertical, 2)
+        .padding(.horizontal, 8).padding(.vertical, 2)
         .background(Capsule().fill(awake ? Color.neuBg : Color.protBg))
-        .frame(width: 88, alignment: .leading)
+        .frame(width: 84, alignment: .leading)
+    }
+
+    /// "Contacts sync (AddressBookSourceSync)" for a macOS process we know; the name as it is otherwise.
+    private func processName(_ n: String) -> String {
+        PowerAnalysis.knownProcess(n).map { tr($0) + " (" + n + ")" } ?? n
+    }
+
+    private func timesList(_ list: [NamedAmount], plain: Bool = false) -> String {
+        list.map { (plain ? $0.name : processName($0.name)) + " " + shortSpan($0.amount) }.joined(separator: " · ")
+    }
+
+    private func detailLine(_ icon: String, _ title: String, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Image(systemName: icon).font(.caption).foregroundStyle(.secondary).frame(width: 14).accessibilityHidden(true)
+            (Text(title).bold() + Text("  ") + Text(text).foregroundColor(.secondary))
+                .font(.caption).fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// What happened inside a session, shown when you open it.
+    @ViewBuilder private func sessionDetails(_ s: PowerSession) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if s.state == .awake {
+                if !s.busiest.isEmpty {
+                    detailLine("cpu", tr("Processor work"), timesList(s.busiest, plain: true))
+                }
+                if !s.inFront.isEmpty {
+                    detailLine("macwindow", tr("In front"), timesList(s.inFront, plain: true))
+                }
+                if !s.keptAwake.isEmpty {
+                    detailLine("cup.and.saucer", tr("Kept it from sleeping"), timesList(s.keptAwake))
+                }
+                if s.busiest.isEmpty && s.inFront.isEmpty {
+                    detailLine("info.circle", tr("Apps"), model.power?.usageRecorded == true || s.ongoing
+                               ? tr("No app record for this time: BG Optimizer was switched off, or the record is off in Settings.")
+                               : tr("Which apps were busy is recorded from now on, while BG Optimizer is switched on (Settings can turn it off)."))
+                }
+                if s.keptAwake.isEmpty {
+                    detailLine("moon", tr("Sleep"), tr("Nothing held it awake: it could sleep as soon as it was idle."))
+                }
+            } else {
+                if s.briefWakes == 0 {
+                    detailLine("moon.zzz", tr("Woke by itself"), tr("Never: it slept the whole time."))
+                } else {
+                    let causes = s.wakeCauses.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+                        .map { tr($0.key) + " ×" + String($0.value) }.joined(separator: " · ")
+                    detailLine("alarm", tr("Woke by itself"), trPlural("wake count", s.briefWakes, shortSpan(s.briefWakeSeconds)) + (causes.isEmpty ? "" : " " + causes))
+                    if !s.wokenBy.isEmpty {
+                        detailLine("person.2", tr("Most often for"), s.wokenBy.map { processName($0.name) + " ×" + String(Int($0.amount)) }.joined(separator: " · "))
+                    }
+                }
+            }
+            if s.beginsBeforeLog { detailLine("clock.arrow.circlepath", tr("Note"), tr("Longer than shown: the log starts in the middle of it.")) }
+            if s.rough && s.drainPerHour != nil {
+                detailLine("plusminus", tr("Note"), tr("Rough: the battery changed by only %d points, and it shows whole percent.", s.points ?? 0))
+            }
+        }
     }
 
     private func sessionRow(_ s: PowerSession) -> some View {
+        let open = model.openSessions.contains(s.start.timeIntervalSince1970)
         let sameDay = Calendar.current.isDate(s.start, inSameDayAs: s.end)
-        let range = tr("%@ – %@", stamp(s.start), s.ongoing ? tr("now") : (sameDay ? clock(s.end) : stamp(s.end)))
+        let range = tr("%@ – %@", clock(s.start), s.ongoing ? tr("now") : (sameDay ? clock(s.end) : stamp(s.end)))
         var parts = [spanText(s.hours)]
         if let why = s.startedBy { parts.append(tr(why)) }
         if s.state == .asleep && s.briefWakes > 0 { parts.append(trPlural("wakes", s.briefWakes)) }
@@ -1155,47 +1209,68 @@ struct ActivityView: View {
         else if s.hours < PowerSession.minHours { drain = tr("Too short") }
         else { drain = "—" }
         let level = (s.startPercent != nil && s.endPercent != nil) ? tr("%d%% → %d%%", s.startPercent!, s.endPercent!) : "—"
-        return cardStyle(HStack(spacing: 12) {
-            sessionChip(s)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(range).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.tail)
-                Text(parts.joined(separator: " · ") + (s.beginsBeforeLog ? " · " + tr("Longer than shown") : ""))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                    .help(s.beginsBeforeLog ? tr("Longer than shown: the log starts in the middle of it.") : "")
+        return VStack(alignment: .leading, spacing: 0) {
+            Button { model.toggleSession(s) } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(open ? 90 : 0)).frame(width: 10).accessibilityHidden(true)
+                    sessionChip(s)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(range).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.tail)
+                        Text(parts.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                    }
+                    Spacer(minLength: 8)
+                    VStack(alignment: .trailing, spacing: 0) {
+                        Text(drain).font(.callout.weight(.semibold)).monospacedDigit()
+                        Text(level).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                .contentShape(Rectangle())
             }
-            Spacer(minLength: 8)
-            VStack(alignment: .trailing, spacing: 1) {
-                Text(drain).font(.callout.weight(.semibold)).monospacedDigit()
-                    .help(s.rough && s.drainPerHour != nil ? tr("Rough: the battery changed by only %d points, and it shows whole percent.", s.points ?? 0) : "")
-                Text(level).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint(open ? tr("Hide details") : tr("Show details"))
+            if open {
+                sessionDetails(s).padding(.leading, 20).padding(.top, 8).padding(.bottom, 2)
             }
-        })
-        .padding(.vertical, 0)
-        .accessibilityElement(children: .combine)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(nsColor: .separatorColor)))
+    }
+
+    /// Sessions by the day they started, newest first.
+    private func sessionDays(_ h: PowerHistory) -> [(day: Date, title: String, sessions: [PowerSession])] {
+        let cal = Calendar.current
+        let recent = Array(h.sessions.reversed().prefix(300))
+        var order: [Date] = []
+        var byDay: [Date: [PowerSession]] = [:]
+        for s in recent {
+            let d = cal.startOfDay(for: s.start)
+            if byDay[d] == nil { order.append(d) }
+            byDay[d, default: []].append(s)
+        }
+        return order.map { d in
+            let title = cal.isDateInToday(d) ? tr("Today") : (cal.isDateInYesterday(d) ? tr("Yesterday")
+                        : d.formatted(.dateTime.weekday(.wide).day().month(.wide).locale(L10n.locale)))
+            return (d, title, byDay[d] ?? [])
+        }
     }
 
     private var batteryView: some View {
         VStack(spacing: 0) {
-            InfoBanner(summary: tr("Read only: battery use while the Mac is awake and asleep, from macOS's own power log."),
-                       details: tr("Read only: this reads the power log that macOS keeps itself (about the last week), so it also shows nights from before this tab existed, and nothing runs in the background to collect it. A session is the time from a wake to the next sleep, or from a sleep to the next wake; a sleep includes the short moments when the Mac wakes by itself for maintenance. Drain is the change in battery percentage divided by the hours, counted only for sessions that were on battery from start to end. The battery shows whole percent, so short sessions are rough. Plugging in between two log lines cannot be seen; a rise in charge is, and that session is left out."),
+            InfoBanner(summary: tr("Read only: battery use while the Mac is awake and asleep. Open a session to see what happened in it."),
+                       details: tr("Read only: this reads the power log that macOS keeps itself (about the last week), so it also shows nights from before this tab existed. A session is the time from a wake to the next sleep, or from a sleep to the next wake. Open one to see what happened: while awake, which apps used the processor and which were in front (recorded by this app while it is on), and what kept the Mac from sleeping by itself; while asleep, why it woke for a moment and for which part of macOS. Drain is the change in battery percentage divided by the hours, counted only for sessions on battery from start to end. The battery shows whole percent, so short sessions are rough."),
                        open: model.openBanners.contains(.battery), toggle: { model.toggleBanner(.battery) }) { EmptyView() }
             if let h = model.power, h.logRead, !h.sessions.isEmpty {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .top, spacing: 12) {
-                            drainCard(awake: true, h.awake)
-                            drainCard(awake: false, h.asleep)
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        batterySummary(h)
+                        ForEach(sessionDays(h), id: \.day) { day in
+                            Text(day.title.uppercased(with: L10n.locale)).font(.caption2.bold()).foregroundStyle(.secondary)
+                                .padding(.top, 8).padding(.leading, 2)
+                            ForEach(day.sessions) { sessionRow($0) }
                         }
-                        if let a = h.awake, let z = h.asleep, a.points >= 3, z.points >= 3, z.perHour > 0, a.perHour / z.perHour >= 2 {
-                            Label(trPlural("times slower", Int((a.perHour / z.perHour).rounded())), systemImage: "moon.zzz")
-                                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        }
-                        Text(tr("Battery level")).font(.headline).padding(.top, 10)
-                        powerChart(h)
-                        Text(PowerAnalysis.gaps(in: h.points).isEmpty ? tr("Shaded: the Mac was asleep.") : tr("Shaded: the Mac was asleep. Dashed: plugged in or unplugged between two readings; the log does not say when."))
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        Text(tr("Sessions, newest first")).font(.headline).padding(.top, 10)
-                        ForEach(Array(h.sessions.reversed().prefix(300))) { sessionRow($0) }
                     }
                     .padding(.horizontal, 16).padding(.bottom, 8)
                 }
@@ -1317,7 +1392,8 @@ struct ActivityView: View {
                 .stripesOnlyWhenFull(model.filteredStorage.count)
             }
             HStack {
-                Text(tr("Items: %d. Nothing is deleted automatically.", model.storage.count))
+                Text(tr("Items: %d, %@ in all. Nothing is deleted automatically.", model.storage.count,
+                        sizeText(model.storage.compactMap { $0.bytes }.reduce(0, +))))
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if model.storageLoading { ProgressView().controlSize(.small) }

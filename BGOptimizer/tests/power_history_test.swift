@@ -15,7 +15,7 @@ check(s?.kind == .sleep && s?.percent == 48 && s?.onAC == false && s?.reason == 
 check(w?.kind == .wake && w?.percent == 48 && w?.onAC == false && w?.reason == "" && w?.date == iso("2026-10-22T13:14:25+03:00"), "a Wake line")
 check(d?.kind == .darkWake && d?.percent == 48 && d?.date == iso("2026-10-22T12:58:02+03:00"), "a DarkWake line")
 check(PowerLogParser.parseLine("2026-10-22 13:14:25 +0300 Wake Requests       \t[process=dasd request=SleepService deltaSecs=905 wakeAt=2026-10-22 13:15:40]") == nil, "'Wake Requests' is not a wake")
-check(PowerLogParser.parseLine("2026-10-22 13:14:25 +0300 Assertions          \tSummary- [System: DeclUser kDisp] Using Batt(Charge: 86)") == nil, "an Assertions line is ignored")
+check(PowerLogParser.parseLine("2026-10-22 13:14:25 +0300 Assertions          \tSummary- [System: DeclUser kDisp] Using Batt(Charge: 86)") == nil, "an Assertions line is not a sleep or wake")
 check(PowerLogParser.parseLine("2026-10-22 13:14:25 +0300 WakeDetails         \tDriverReason:NUB.SPMI0Sw3IRQ") == nil && PowerLogParser.parseLine("2026-10-22 13:14:25 +0300 Sleepy              \tEntering Sleep state") == nil, "a longer word that starts with Wake or Sleep is ignored")
 check(PowerLogParser.parseLine("2026-10-22 13:14:25 +0300 Sleep               \tSomething else entirely Using Batt (Charge:48%)") == nil, "a Sleep line with a message we do not know is ignored, not guessed")
 check(PowerLogParser.parseLine("") == nil && PowerLogParser.parseLine("Time stamp                Domain") == nil && PowerLogParser.parseLine("PM ASL data store: /var/log/powermanagement") == nil, "empty and header lines")
@@ -109,17 +109,60 @@ func r(_ x: String) -> String? { PowerAnalysis.startReason(x) }
 check(r("Clamshell Sleep") == "Lid closed" && r("Idle Sleep") == "Idle" && r("Software Sleep") == "Chosen from the menu" && r("Power Button Sleep") == "Power button" && r("Low Battery Sleep") == "Battery low", "reasons: lid, idle, menu, power button, low battery")
 check(r("Maintenance Sleep") == nil && r("Sleep Service Back to Sleep") == nil && r("") == nil && r("pid 123 weird") == nil, "reasons: dark-wake returns and unknown ones give nothing")
 
-// the chart's points
-let pts = PowerAnalysis.points(from: [ev(0, .wake, 80), ev(1, .sleep, 78), ev(2, .wake, 78, ac: true), ev(3, .sleep, 90, ac: true), ev(4, .wake, 90, ac: false), ev(5, .sleep, nil)], now: now(6, 70))
-check(pts.map { $0.percent } == [80, 78, 78, 90, 90, 70], "chart: every reading, the line without a percentage skipped, now added")
-check(pts.map { $0.run } == [0, 0, 1, 1, 2, 2], "chart: a new run starts whenever the power source changes (no line across a plug-in)")
-let gp = PowerAnalysis.gaps(in: pts)
-check(gp.count == 2 && gp[0].from.percent == 78 && gp[0].to.percent == 78 && gp[1].from.percent == 90 && gp[1].to.percent == 90 && gp[0].id != gp[1].id, "chart: one gap per power-source change, joining the last reading before it to the first after (a plug-in 4 h later is dashed, not blank)")
-check(PowerAnalysis.gaps(in: []).isEmpty && PowerAnalysis.gaps(in: Array(pts[0..<2])).isEmpty, "chart: no gap without a change of source")
-func pp(_ v: Int...) -> [PowerPoint] { v.enumerated().map { PowerPoint(id: $0.offset, date: at(Double($0.offset)), percent: $0.element, onAC: false, run: 0) } }
-check(PowerAnalysis.chartFloor(pp(48, 90)) == 0 && PowerAnalysis.chartFloor(pp(50, 90)) == 50 && PowerAnalysis.chartFloor(pp(74, 100)) == 50 && PowerAnalysis.chartFloor(pp(75, 100)) == 75 && PowerAnalysis.chartFloor(pp(0, 100)) == 0 && PowerAnalysis.chartFloor([]) == 0, "chart: the bottom is 0 unless the battery stayed at 50% or more, then 50 or 75")
-check(PowerAnalysis.points(from: [ev(0, .wake, 80)], now: nil).count == 1 && PowerAnalysis.points(from: [], now: nil).isEmpty, "chart: one point, and none")
-check(PowerAnalysis.points(from: [ev(5, .wake, 80)], now: now(1, 70)).count == 1, "chart: a 'now' before the last reading is not added")
+// wake reasons and dark-wake causes
+check(PowerAnalysis.wakeReason("smc.sysState.Wake(0x70070000) lid SMC.OutboxNotEmpty/HID Activity") == "Lid opened", "a full wake: the lid, even with HID activity after it")
+check(PowerAnalysis.wakeReason("UserActivity Assertion") == "Keyboard or trackpad" && PowerAnalysis.wakeReason("HID Activity") == "Keyboard or trackpad", "a full wake: keyboard or trackpad")
+check(PowerAnalysis.wakeReason("Notification") == nil && PowerAnalysis.wakeReason("") == nil && PowerAnalysis.wakeReason("valid solid") == nil, "a full wake: unknown, empty, and 'lid' inside another word give nothing")
+check(PowerAnalysis.darkWakeCause("NUB.SPMI0Sw3IRQ nub-spmi.0x02 rtc/SleepService") == "Scheduled tasks" && PowerAnalysis.darkWakeCause("NUB.SPMI0Sw3IRQ nub-spmi.0x02 rtc/Maintenance") == "Maintenance", "dark wake: scheduled tasks, maintenance")
+check(PowerAnalysis.darkWakeCause("smc.sysState.Wake(0x70070000) wifibt SMC.OutboxNotEmpty/") == "Network or Bluetooth" && PowerAnalysis.darkWakeCause("SMC.OutboxNotEmpty/") == "Other" && PowerAnalysis.darkWakeCause("") == "Other", "dark wake: network, and anything else is Other (never guessed)")
+let wl = PowerLogParser.parseLine("2026-12-16 10:29:00 +0200 DarkWake            \tDarkWake from Deep Idle [CDNP] : due to NUB.SPMI0Sw3IRQ nub-spmi.0x02 rtc/Maintenance Using BATT (Charge:79%) 5 secs")
+check(wl?.cause == "NUB.SPMI0Sw3IRQ nub-spmi.0x02 rtc/Maintenance" && wl?.percent == 79, "a dark wake's cause is the text between 'due to' and 'Using'")
+func evc(_ h: Double, _ k: PowerEventKind, _ cause: String) -> PowerEvent { var e = ev(h, k, 80); e.cause = cause; return e }
+let causes = PowerAnalysis.sessions(from: [ev(0, .sleep, 80, "Clamshell Sleep"), evc(1, .darkWake, "rtc/SleepService"), ev(1.01, .sleep, 80), evc(2, .darkWake, "rtc/SleepService"), ev(2.01, .sleep, 80), evc(3, .darkWake, "rtc/Maintenance"), ev(3.01, .sleep, 80), evc(4, .wake, "lid HID Activity"), ev(5, .sleep, 79)], now: nil)
+check(causes[0].wakeCauses == ["Scheduled tasks": 2, "Maintenance": 1] && causes[0].briefWakes == 3, "asleep: each brief wake is counted under its cause")
+check(causes[1].state == .awake && causes[1].startedBy == "Lid opened", "awake: started by opening the lid")
+
+// assertion lines: who kept the Mac awake
+let rel = "2026-12-16 10:29:01 +0200 Assertions          \tPID 52374(AddressBookSourceSync) Released PreventUserIdleSystemSleep \"Address Book Source Sync\" 00:30:55  id:0x0x10000a415 [System: PrevIdle PushSrvc SRPrevSleep kCPU]          "
+let ra = PowerLogParser.parseAssertion(rel)
+check(ra?.verb == "Released" && ra?.process == "AddressBookSourceSync" && ra?.type == "PreventUserIdleSystemSleep" && ra?.held == 1855 && ra?.id == "0x0x10000a415", "a Released line: process, type, 30 min 55 s held, id")
+let cre = PowerLogParser.parseAssertion("2026-12-16 11:21:44 +0200 Assertions          \tPID 12989(cloudtelemetryd) Created SystemIsActive \"NSURLSessionTask 6D0BA29C\" 00:00:00  id:0x0xc0000a45e [System: PrevIdle]")
+check(cre?.verb == "Created" && cre?.process == "cloudtelemetryd" && cre?.held == nil, "a Created line: no held time")
+check(PowerLogParser.parseAssertion("2026-12-16 10:29:01 +0200 Assertions          \tSummary- [System: PrevIdle PushSrvc SRPrevSleep kCPU] Using Batt(Charge: 79)") == nil, "a summary line is not an assertion")
+check(PowerLogParser.parseAssertion("2026-12-16 10:29:01 +0200 Assertions \tPID 1(Google Chrome Helper (Renderer)) Released PreventUserIdleDisplaySleep \"video \\\" id:fake\" 01:00:00  id:0x1 [x]")?.process == "Google Chrome Helper (Renderer)", "a name with brackets, a description with quotes and 'id:' in it")
+check(PowerLogParser.parseAssertion("2026-12-16 10:29:01 +0200 Assertions \tPID 1(x\u{202E}y) Released PreventUserIdleSystemSleep \"d\" 00:01:00  id:0x1")?.process.contains("\u{202E}") == false, "a name with a direction override is cleaned")
+check(PowerLogParser.parseAssertion("2026-12-16 10:29:01 +0200 Assertions \tPID x(y) Released Z \"d\" 00:01:00  id:1") == nil && PowerLogParser.parseAssertion("2026-12-16 10:29:01 +0200 Assertions \tPID 1(y) Exploded Z \"d\" 00:01:00  id:1") == nil, "a PID that is not a number, an unknown verb: refused")
+check(PowerLogParser.duration("00:30:55") == 1855 && PowerLogParser.duration("49:00:00") == 176_400 && PowerLogParser.duration("1:60:00") == nil && PowerLogParser.duration("a:b:c") == nil && PowerLogParser.duration("") == nil && PowerLogParser.duration("99999999999:00:00") == nil, "held time: ordinary, over a day, impossible, letters, empty, absurd")
+let alog = [
+    "2026-12-16 09:00:00 +0200 Wake                \tWake from Deep Idle [CDNVA] : due to lid Using BATT (Charge:80%)",
+    "2026-12-16 10:00:00 +0200 Assertions          \tPID 40(coreaudiod) Released PreventUserIdleSystemSleep \"playing\" 00:20:00  id:0x1 [x]",
+    "2026-12-16 10:05:00 +0200 Assertions          \tPID 40(coreaudiod) Released PreventUserIdleDisplaySleep \"playing\" 00:25:00  id:0x2 [x]",
+    "2026-12-16 10:06:00 +0200 Assertions          \tPID 569(powerd) Released PreventUserIdleSystemSleep \"internal\" 01:00:00  id:0x3 [x]",
+    "2026-12-16 10:07:00 +0200 Assertions          \tPID 41(Safari) Created PreventUserIdleDisplaySleep \"video\" 00:00:00  id:0x4 [x]",
+    "2026-12-16 11:00:00 +0200 Sleep               \tEntering Sleep state due to 'Clamshell Sleep':TCPKeepAlive=active Using Batt (Charge:70%) 10 secs",
+    "2026-12-16 11:30:00 +0200 DarkWake            \tDarkWake from Deep Idle [CDNP] : due to rtc/Maintenance Using BATT (Charge:70%) 5 secs",
+    "2026-12-16 11:30:01 +0200 Assertions          \tPID 696(mDNSResponder) Created MaintenanceWake \"m\" 00:00:00  id:0x5 [x]",
+    "2026-12-16 11:30:01 +0200 Assertions          \tPID 569(powerd) Created InternalPreventSleep \"x\" 00:00:00  id:0x6 [x]",
+    "2026-12-16 11:30:05 +0200 Sleep               \tEntering Sleep state due to 'Maintenance Sleep' Using Batt (Charge:70%) 10 secs",
+    "2026-12-16 12:00:00 +0200 Wake                \tWake from Deep Idle [CDNVA] : due to lid Using BATT (Charge:69%)",
+].joined(separator: "\n")
+let parsedLog = PowerLogParser.parseLog(alog, now: iso("2026-12-16T12:30:00+02:00"))
+check(parsedLog.events.count == 5 && parsedLog.holds.count == 3 && parsedLog.activity.map { $0.process } == ["Safari", "mDNSResponder"], "one pass: 5 events, 3 holds (powerd left out, Safari still held), 2 activities (powerd left out)")
+let dh = PowerAnalysis.history(events: parsedLog.events, now: (iso("2026-12-16T12:30:00+02:00"), 68, false), logRead: true, holds: parsedLog.holds, activity: parsedLog.activity)
+let audio = dh.sessions.first?.keptAwake.first { $0.name == "coreaudiod" }?.amount ?? 0
+let safari = dh.sessions.first?.keptAwake.first { $0.name == "Safari" }?.amount ?? 0
+check(dh.sessions.count == 3 && abs(audio - 25 * 60) < 1, "kept awake: coreaudiod's two assertions overlap (9:40-10:00 and 9:40-10:05) and count once: 25 min")
+check(abs(safari - 53 * 60) < 1 && dh.sessions[0].keptAwake.first?.name == "Safari" && !dh.sessions[0].keptAwake.contains { $0.name == "powerd" }, "kept awake: Safari from 10:07 to the end of the session (53 min) comes first; powerd is never listed")
+check(dh.sessions[0].keptAwake.contains { $0.name == "Safari" } && dh.sessions[2].keptAwake.contains { $0.name == "Safari" }, "an assertion not yet released counts until now (Safari, in both awake sessions it overlaps)")
+check(dh.sessions[1].wokenBy == [NamedAmount(name: "mDNSResponder", amount: 1)] && dh.sessions[1].wakeCauses == ["Maintenance": 1], "asleep: woke once, for maintenance, for mDNSResponder")
+// usage slices: shared out by how much of each slice falls inside the session
+let ses = [PowerSession(id: 0, state: .awake, start: Date(timeIntervalSince1970: 6000), end: Date(timeIntervalSince1970: 7500), startPercent: 80, endPercent: 70, startOnAC: false, endOnAC: false)]
+let use = [UsageBucket(t: 5400, c: ["Xcode": 600], f: ["Xcode": 600]), UsageBucket(t: 6000, c: ["Xcode": 300, "Safari": 120], f: ["Safari": 600]),
+           UsageBucket(t: 7200, c: ["Xcode": 600], f: [:]), UsageBucket(t: 9000, c: ["Late": 999], f: [:])]
+let withUse = PowerAnalysis.details(ses, holds: [], activity: [], usage: use)[0]
+check(withUse.busiest.first?.name == "Xcode" && abs((withUse.busiest.first?.amount ?? 0) - 600) < 0.01, "usage: Xcode 300 s in a whole slice + 600 s in half a slice = 600 s; a slice before the session counts nothing")
+check(withUse.busiest.contains { $0.name == "Safari" } && !withUse.busiest.contains { $0.name == "Late" } && withUse.inFront.first?.name == "Safari", "usage: Safari counted, a later slice ignored, Safari was in front")
+check(PowerAnalysis.knownProcess("mDNSResponder") == "Network discovery" && PowerAnalysis.knownProcess("something") == nil, "a plain name for a known macOS process, none for others")
 
 // --- the whole thing, from text to history ---------------------------------------------------------------------------------------------
 let tz = " +0300 "

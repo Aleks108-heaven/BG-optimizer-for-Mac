@@ -40,13 +40,14 @@ enum Policy {
         comps.contains { c in names.contains { c == $0 || c.hasPrefix($0 + " ") } }
     }
 
-    /// The decision and a short reason a person can read.
-    static func classify(path: String, extra: [String] = []) -> (verdict: Verdict, reason: String) {
+    /// The decision and a short reason a person can read. `allowAI`: Settings > "Let local AI be slowed in the background"; local AI
+    /// hosts are then treated like any other job (slowed only when busy for a while and not in front) instead of being protected.
+    static func classify(path: String, extra: [String] = [], allowAI: Bool = false) -> (verdict: Verdict, reason: String) {
         guard !path.isEmpty else { return (.never, trkey("Unknown process")) }
         let comps = components(path)
         let lower = path.lowercased()
         if matches(comps, extra) { return (.never, trkey("On your protected list")) }
-        if matches(comps, aiHosts) { return (.never, trkey("Local AI host")) }
+        if !allowAI && matches(comps, aiHosts) { return (.never, trkey("Local AI host")) }
         if matches(comps, systemNames) { return (.never, trkey("System or this app")) }
         if looksLikeSecurityTool(lower) { return (.never, trkey("Security tool")) }
         if systemPrefixes.contains(where: { path.hasPrefix($0) }) {
@@ -95,7 +96,20 @@ enum Policy {
         return extra.first { name in matches(comps, [name]) }
     }
 
-    static func verdict(path: String, extra: [String] = []) -> Verdict {
-        classify(path: path, extra: extra).verdict
+    static func verdict(path: String, extra: [String] = [], allowAI: Bool = false) -> Verdict {
+        classify(path: path, extra: extra, allowAI: allowAI).verdict
+    }
+
+    /// Is this program a local AI host (Ollama, LM Studio, llama.cpp, ...)? Used by Game & AI mode to notice a model at work.
+    static func isAIHost(_ path: String) -> Bool {
+        !path.isEmpty && matches(components(path), aiHosts)
+    }
+
+    /// Is this app a game? Its own Info.plist says so (the App Store category "public.app-category.games" or one of the game
+    /// subcategories, such as "public.app-category.action-games"), or it was installed by Steam. Read once per app by the engine.
+    static func looksLikeGame(path: String, category: String?) -> Bool {
+        if let c = category?.lowercased(), c.hasPrefix("public.app-category."), c.hasSuffix("games") { return true }
+        let p = path.lowercased()
+        return p.contains("/steamapps/common/")
     }
 }

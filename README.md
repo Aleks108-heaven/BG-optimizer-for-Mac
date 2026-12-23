@@ -4,6 +4,10 @@ A menu-bar app for Apple Silicon Macs. When a background job keeps one of your o
 50% of a core for one minute), it puts that process in macOS background mode, so it runs at low priority on the
 efficiency cores and your foreground work stays smooth. **It never kills anything, and every change is reversible.**
 
+**Game & AI mode** (on by default): while a game is in front or a local AI model (Ollama, LM Studio, llama.cpp…) is working,
+other background jobs are slowed sooner (over 25% of a core for 15 seconds), so the game or the model gets more of the Mac. The
+game or the AI itself is never slowed.
+
 A slowed process goes back to normal when it comes to the foreground, when it calms down (under a quarter of the
 threshold for a minute), when you pick "Give everything back now", when you switch the app off, or when you quit.
 
@@ -103,7 +107,19 @@ is written to the log as `LOGIN`. Command line: `BGOptimizer --login on|off|stat
 - *General*: on/off switch, launch at login, **Observe only** (the log shows what would be slowed; nothing is
   changed, and anything already slowed is given back), how busy (20-95% of one core) and for how long (30 s to 5 min)
   before a job is slowed, and what is slowed right now. Changes apply immediately.
+- *Games and local AI*: **Game & AI mode** (on by default): while a game is in front (the app declares the App Store games
+  category, or Steam installed it) or a local AI host is busy (over 20% of a core), every other background job is judged by the
+  stricter rule *over 25% of a core for 15 seconds* (or yours, if it is already stricter), and for 30 seconds after, so it does
+  not flicker between the words of an answer. The panel and the Processes tab say when it is on and why; the log says `BOOST`.
+  **Let local AI be slowed in the background** (off by default): local AI hosts are then treated like any other job, slowed
+  when they stay busy and are not in front. Cooler and quieter, slower answers; it mostly changes work on the processor, much
+  less work on the graphics chip. A few tips on what actually lowers the load of a local model (its size, unloading it, Low
+  Power Mode) are listed there too.
 - *Protected apps*: apps you never want slowed (type a name or choose an app), on top of the built-ins.
+- *History* (General tab): **Remember which apps were busy** (on by default) keeps, in 10-minute slices, the CPU time of the busiest
+  apps and which app was in front, only while the app is switched on, only on this Mac, for 8 days
+  (`~/Library/Application Support/BGOptimizer/usage.jsonl`, private to you). It is what the Battery tab shows inside a session.
+  Switching it off deletes the file.
 - *Language*: **System default, English or Українська** (Ukrainian). It switches at once, with no restart, and is
   remembered. The welcome screen has the same picker. "System default" follows the Mac's language list (the first of
   English or Ukrainian found). The log file and the Log tab stay in English on purpose; dialogs drawn by macOS itself
@@ -111,11 +127,13 @@ is written to the log as `LOGIN`. Command line: `BGOptimizer --login on|off|stat
 
 **Activity window** (panel > Activity…)
 
-- *Status tiles* about the Mac, refreshed every 5 seconds while the window is open: CPU load, memory (pressure level
-  and GB in use), thermal state (whether macOS is throttling the chip), battery (charge, time left or to full, Low
-  Power Mode, and health: condition, maximum capacity, cycle count) and free storage. A tile shows a warning symbol and
+- *Status tiles* about the Mac, refreshed every 5 seconds while the window is open, in one compact row with a thin bar
+  each: CPU load, **graphics** (how busy the graphics chip is, read from the I/O Registry like Activity Monitor's GPU History;
+  games and local AI mostly load it), memory (pressure level and GB in use), thermal state (whether macOS is throttling the
+  chip), battery (charge, time left or to full; Low Power Mode and health in the tooltip and on the Battery tab) and free
+  storage. A tile shows a warning symbol and
   wording, not just a color, when something needs attention. Battery health is read from the same source as System
-  Information. Free storage counts space macOS can reclaim, like Finder does, so it is a little higher than `df`. In a tall window on the Processes tab the tiles are shown in full; in a small window and on the other tabs they become a one-line strip with the same readings and warning symbols (details in the tooltip), so the table keeps its room. Each tab's explanation is one line; **More** opens the full text.
+  Information. Free storage counts space macOS can reclaim, like Finder does, so it is a little higher than `df`. In a window at least 520 points tall on the Processes tab the tiles are shown; in a small window and on the other tabs they become a one-line strip with the same readings and warning symbols (details in the tooltip), so the table keeps its room. Each tab's explanation is one line; **More** opens the full text.
 - *Processes*: all of the user's own processes (not system or other users'), busiest first, with CPU use, **Memory** (the
   figure Activity Monitor shows, read only; click the header to see which use the most) and a status
   chip: Slowed, Watching, Would slow (observe only), Skipped (browsers, calls, media, editors, the app in front: never
@@ -156,9 +174,15 @@ is written to the log as `LOGIN`. Command line: `BGOptimizer --login on|off|stat
   power log macOS keeps itself (`pmset -g log`, about the last week), so it also shows nights from before the tab existed and
   nothing runs in the background to collect it. Two cards give the drain in percentage points per hour and how long a full
   battery would last at that rate; for sleep they also count how often the Mac woke itself for a moment (maintenance and
-  push wakes, typically a few seconds each) and how long those add up to. Below are a chart of the battery level with the
-  sleeping periods shaded, and every session (a stretch awake or asleep) with its length, what started the sleep (lid
-  closed, idle), the level at each end and the drain. Only sessions on battery from start to end are measured (plugged-in
+  push wakes, typically a few seconds each) and how long those add up to. Below them (with the battery's
+  health) every session, a stretch awake or asleep, grouped by day: its times, length, what started it (lid opened or closed,
+  idle, keyboard), the level at each end and the drain, one compact line each. **Click a session to see what happened in it.**
+  Awake: which apps did the most processor work and which were in front (from the usage record above, so only for time
+  when BG Optimizer was on), and what kept the Mac from going to sleep by itself (from macOS's own assertion lines, for
+  example *Sound playing (coreaudiod) 1 h 12 min* or *Contacts sync (AddressBookSourceSync) 30 min*). Asleep: how often it
+  woke by itself and why (scheduled tasks, maintenance, network or Bluetooth), how long those moments added up to, and for
+  which part of macOS (for example *Network discovery (mDNSResponder) ×257*). There is no chart any more: the sessions say
+  the same thing more precisely. Only sessions on battery from start to end are measured (plugged-in
   time is shown but not counted), and a session shorter than 5 minutes is left out. The battery reports whole percent, so a
   change of 1 or 2 points is marked "~" (rough). It is read when the tab is opened or **Refresh** is pressed (about 2 seconds).
   Limits: macOS keeps about a week; plugging in *between* two log lines cannot be seen (only a net rise in charge is, and
@@ -205,9 +229,12 @@ Activity window stops refreshing while it is minimized, covered or closed, and c
 
 - Software priority only. It cannot damage the hardware; heat and power stay under the chip's own control.
 - Only the user's own processes. Root and other users' processes are unreadable and never touched.
+- Game & AI mode never loosens your rule and never slows the game or AI that turned it on; it only judges the other
+  background jobs sooner.
 - Never touched, no override: the frontmost app and everything inside it, Finder/Dock/WindowServer and other system
   parts, anything under /System or /usr (except Spotlight and Photos analysis workers), security tools, local AI hosts
-  (Ollama, LM Studio, llama.cpp, ...), the app itself, and the protected list.
+  (Ollama, LM Studio, llama.cpp, ...; unless you switch on "Let local AI be slowed in the background"), the app itself, and
+  the protected list.
 - Reported in the log but not slowed automatically: browsers, calls, music/video, audio apps (any name with "audio" or
   "sound"), code editors, terminals.
 - Anything holding a "keep the Mac awake" assertion (playback, calls, downloads) is left alone.
@@ -234,7 +261,8 @@ Checks the translations, the log (private permissions, one line per entry, clear
 offered, what is never offered, every refusal for Move to Trash, in a stand-in home folder), startup items
 (parsing, the rules for changing, a real read), the security-tool name rule (a name must start a word), the Drivers tab
 (reading `systemextensionsctl list`, the decision for every kind of row, stand-in folders, a real read), the Battery tab's
-log parser, sessions and drain figures (hostile and 17 MB input, and this Mac's real log counted a second way), the Fans tab's
+log parser (sleeps, wakes, their causes and the assertion lines), sessions, what happened inside them and the drain figures (hostile and 17 MB input, and this Mac's real log counted a second way), the usage record (privacy, slices, damaged lines,
+pruning, clearing, in a stand-in folder), Game & AI mode's rules (games, local AI hosts, the stricter rule), the Fans tab's
 decoding and grouping (the real sensor names of an M1 MacBook Pro, impossible readings refused, no memory growth over 300 reads, a real read that also passes on a Mac without fans), the rules for changing jobs by hand (with harmless sleeper processes;
 a system process of the current user is used only to confirm it is refused), and a start-up test of the finished app
 (windows, Dock icon, minimize and restore). About a minute. On a machine without a Finder, a per-user launchd domain or
@@ -262,7 +290,7 @@ Design notes and the reasoning behind decisions are in `DESIGN.md`. The QA notes
 ## Status and limits
 
 Tested on an M1 MacBook (16 GB) running macOS 27 with CPU-burner scripts, harmless sleeper processes and the real
-system. Verified there (the 378 automated checks plus manual checks):
+system. Verified there (the 466 automated checks plus manual checks):
 
 - slowing (scheduler priority 31 to 4), release on calm-down, on quit and on SIGTERM, recovery after `kill -9`,
   single instance, protection lists including user-added names;

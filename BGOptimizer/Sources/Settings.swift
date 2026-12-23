@@ -10,6 +10,9 @@ struct Settings: Codable, Equatable {
     var observeOnly = false          // report what would be slowed, change nothing
     var language: AppLanguage = .system
     var adminActions = false         // allow the few changes that ask for your administrator password (remove a driver, switch a daemon)
+    var boost = true                 // Game & AI mode
+    var slowLocalAI = false          // local AI hosts may be slowed in the background like other jobs
+    var recordUsage = true           // remember which apps were busy (for the Battery tab's sessions)
 
     init() {}
 
@@ -22,6 +25,9 @@ struct Settings: Codable, Equatable {
         observeOnly = try c.decodeIfPresent(Bool.self, forKey: .observeOnly) ?? false
         language = try c.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .system
         adminActions = try c.decodeIfPresent(Bool.self, forKey: .adminActions) ?? false
+        boost = try c.decodeIfPresent(Bool.self, forKey: .boost) ?? true
+        slowLocalAI = try c.decodeIfPresent(Bool.self, forKey: .slowLocalAI) ?? false
+        recordUsage = try c.decodeIfPresent(Bool.self, forKey: .recordUsage) ?? true
     }
 
     private static let key = "settings"
@@ -49,6 +55,9 @@ struct Settings: Codable, Equatable {
         c.threshold = threshold
         c.sustain = max(1, Int((Double(sustainSeconds) / c.interval).rounded(.up)))
         c.dryRun = observeOnly
+        c.boost = boost
+        c.allowAI = slowLocalAI
+        c.recordUsage = recordUsage
         return c
     }
 }
