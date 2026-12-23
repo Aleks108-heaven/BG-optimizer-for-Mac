@@ -48,6 +48,37 @@ fresh.flush()
 let afterPrune = UsageLog.load(url: url)
 check(!afterPrune.contains { $0.c["old"] != nil } && afterPrune.contains { $0.c["new"] != nil } && afterPrune.count == 4, "a slice older than 8 days is pruned; the recent ones and damaged-line-free file remain")
 
+// The file is not trusted (another program of yours could write it): links, hostile names, impossible numbers (S-46 to S-48).
+let fm = FileManager.default
+let victim = url.deletingLastPathComponent().appendingPathComponent("victim.txt")
+try? "keep me\n".write(to: victim, atomically: true, encoding: .utf8)
+try? fm.removeItem(at: url)
+try? fm.createSymbolicLink(at: url, withDestinationURL: victim)
+let viaLink = UsageLog()
+viaLink.add(cpu: ["x": 5], front: nil, seconds: 5, now: t0.addingTimeInterval(4000)); viaLink.flush()
+check((try? String(contentsOf: victim)) == "keep me\n" && UsageLog.load(url: url).isEmpty, "a symbolic link in place of the record: nothing written through it, nothing read through it")
+try? fm.removeItem(at: url)
+try? fm.linkItem(at: victim, to: url)
+viaLink.add(cpu: ["x": 5], front: nil, seconds: 5, now: t0.addingTimeInterval(4600)); viaLink.flush()
+check((try? String(contentsOf: victim)) == "keep me\n", "a hard link in place of the record: nothing written")
+try? fm.removeItem(at: url)
+let nowSlice = Int(Date().timeIntervalSince1970) / 600 * 600
+let hostile = [
+    "{\"t\":\(nowSlice),\"c\":{\"evil\\u202Egpj.exe\\nline2\":500,\"neg\":-99,\"huge\":9223372036854775807},\"f\":{}}",
+    "{\"t\":9223372036854775800,\"c\":{\"far future\":5},\"f\":{}}",
+    "{\"t\":-5,\"c\":{\"before 1970\":5},\"f\":{}}",
+].joined(separator: "\n") + "\n"
+try! Data(hostile.utf8).write(to: url)
+let loaded = UsageLog.load(url: url)
+check(loaded.count == 1, "a slice dated in the far future or before 1970 is refused")
+let names = loaded.first.map { Array($0.c.keys) } ?? []
+check(names.allSatisfy { !$0.unicodeScalars.contains { [0x202E, 0x0A].contains($0.value) } } && names.contains("evil gpj.exe line2"), "names read from the file are cleaned again (no direction override, no newline)")
+check(loaded.first?.c["neg"] == 0 && loaded.first?.c["huge"] == 100 * UsageLog.sliceSeconds, "a negative or impossibly large amount is kept within what a slice can hold")
+let crafted = [UsageBucket(t: Int.max - 10, c: ["x": 5], f: [:])]
+let survived = PowerAnalysis.history(events: [PowerEvent(date: Date().addingTimeInterval(-600), kind: .wake, percent: 50, onAC: false, reason: "")],
+                                     now: (Date(), 49, false), logRead: true, usage: crafted)
+check(survived.sessions.count == 1, "a slice time near the largest integer does not crash the Battery tab (it used to trap on an overflow)")
+
 UsageLog.clear(url: url)
 check(!FileManager.default.fileExists(atPath: url.path) && UsageLog.load(url: url).isEmpty, "clear deletes the record")
 check(UsageLog.load(url: URL(fileURLWithPath: "/nonexistent/usage.jsonl")).isEmpty, "a missing file is an empty record")

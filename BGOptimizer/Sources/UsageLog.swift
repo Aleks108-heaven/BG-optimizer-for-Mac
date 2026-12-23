@@ -54,14 +54,8 @@ final class UsageLog {
         let f = Self.top(front, Self.maxFrontNames, atLeast: 5)
         guard !c.isEmpty || !f.isEmpty, var line = try? JSONEncoder().encode(UsageBucket(t: t, c: c, f: f)) else { return }
         line.append(10)
-        let fm = FileManager.default
-        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        if !fm.fileExists(atPath: url.path) { fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
-        if let h = try? FileHandle(forWritingTo: url) {
-            _ = try? h.seekToEnd()
-            try? h.write(contentsOf: line)
-            try? h.close()
-        }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        PrivateFile.append(line, to: url)          // never through a link put in its place
         if Date().timeIntervalSince(prunedAt) > 6 * 3600 { prune(); prunedAt = Date() }
     }
 
@@ -76,20 +70,28 @@ final class UsageLog {
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
-    /// Slices that start at or after `since`, oldest first. A damaged line is skipped, not guessed.
-    static func load(url: URL = UsageLog.fileURL, since: Date = .distantPast) -> [UsageBucket] {
-        guard let data = try? Data(contentsOf: url), data.count < 20_000_000 else { return [] }
-        let from = Int(since.timeIntervalSince1970)
+    /// Slices that start at or after `since`, oldest first. A damaged line is skipped, not guessed. The file is not trusted: another
+    /// program of yours could have written it, so a time outside 1970 to tomorrow is refused, names are cleaned again, and amounts
+    /// are kept within what a slice can hold.
+    static func load(url: URL = UsageLog.fileURL, since: Date = .distantPast, now: Date = Date()) -> [UsageBucket] {
+        guard let data = PrivateFile.read(url) else { return [] }
+        let from = Int(max(since.timeIntervalSince1970, 0)), latest = Int(now.timeIntervalSince1970) + 86_400
         let decoder = JSONDecoder()
+        func tidy(_ d: [String: Int]) -> [String: Int] {
+            var out: [String: Int] = [:]
+            for (k, v) in d.prefix(64) { let n = clean(k); if !n.isEmpty { out[n] = min(max(v, 0), 100 * sliceSeconds) } }
+            return out
+        }
         return data.split(separator: 10).compactMap { try? decoder.decode(UsageBucket.self, from: Data($0)) }
-            .filter { $0.t >= from - sliceSeconds }
+            .filter { $0.t >= 0 && $0.t <= latest && $0.t >= from - sliceSeconds }
+            .map { UsageBucket(t: $0.t, c: tidy($0.c), f: tidy($0.f)) }
             .sorted { $0.t < $1.t }
     }
 
     /// Delete everything kept (Settings switch turned off).
     static func clear(url: URL = UsageLog.fileURL) { try? FileManager.default.removeItem(at: url) }
 
-    private static func clean(_ name: String) -> String {
+    static func clean(_ name: String) -> String {
         let t = plainText(name).trimmingCharacters(in: .whitespaces)
         return t.count > 80 ? String(t.prefix(80)) : t
     }

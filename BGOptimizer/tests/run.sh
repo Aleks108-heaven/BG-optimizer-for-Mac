@@ -68,7 +68,7 @@ policy_test() { build policy tests/policy_test.swift "${CORE[@]}" && "$W/policy.
 driver_test() { build driver tests/driver_test.swift "${CORE[@]}" Sources/Storage.swift Sources/ToolRunner.swift Sources/DriverItems.swift && "$W/driver.app/Contents/MacOS/t"; }
 admin_test() { build admin tests/admin_test.swift "${CORE[@]}" Sources/Storage.swift Sources/ToolRunner.swift Sources/DriverItems.swift Sources/StartupItems.swift Sources/AdminActions.swift && "$W/admin.app/Contents/MacOS/t"; }
 power_test() { build power tests/power_history_test.swift "${CORE[@]}" Sources/ToolRunner.swift Sources/PowerHistory.swift && "$W/power.app/Contents/MacOS/t"; }
-usage_test() { build usage tests/usage_log_test.swift "${CORE[@]}" && "$W/usage.app/Contents/MacOS/t"; }
+usage_test() { build usage tests/usage_log_test.swift "${CORE[@]}" Sources/ToolRunner.swift Sources/PowerHistory.swift && "$W/usage.app/Contents/MacOS/t"; }
 thermal_test() { build thermal tests/thermal_test.swift "${CORE[@]}" Sources/Thermal.swift && "$W/thermal.app/Contents/MacOS/t"; }
 manual_test() {
   swiftc -O tests/sleeper.swift -o "$W/bgsleeper" 2>&1 | grep error

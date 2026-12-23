@@ -33,8 +33,8 @@ final class ActionLog {
     func clear() {
         q.async {
             let fm = FileManager.default
-            try? fm.removeItem(at: Self.fileURL.appendingPathExtension("1"))
-            try? Data().write(to: Self.fileURL)
+            try? fm.removeItem(at: Self.fileURL.appendingPathExtension("1"))      // removes a link itself, never what it points at
+            PrivateFile.truncate(Self.fileURL)
         }
         write("INFO", "log cleared")
     }
@@ -42,7 +42,7 @@ final class ActionLog {
     /// Last `n` lines of the log, newest last.
     func tail(_ n: Int) -> String {
         flush()
-        guard let text = try? String(contentsOf: Self.fileURL, encoding: .utf8) else { return "" }
+        guard let data = PrivateFile.read(Self.fileURL, limit: 2_000_000), let text = String(data: data, encoding: .utf8) else { return "" }
         return text.split(separator: "\n", omittingEmptySubsequences: true).suffix(n).joined(separator: "\n")
     }
 
@@ -58,12 +58,7 @@ final class ActionLog {
                 try? fm.removeItem(at: old)
                 try? fm.moveItem(at: url, to: old)
             }
-            if !fm.fileExists(atPath: url.path) { fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
-            if let h = try? FileHandle(forWritingTo: url) {
-                _ = try? h.seekToEnd()
-                try? h.write(contentsOf: Data(line.utf8))
-                try? h.close()
-            }
+            PrivateFile.append(Data(line.utf8), to: url)
         }
     }
 }

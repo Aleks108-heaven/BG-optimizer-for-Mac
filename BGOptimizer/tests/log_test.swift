@@ -18,4 +18,25 @@ check(!text2.unicodeScalars.contains { [0x202E, 0x200B, 0x2028].contains($0.valu
 check(text2.split(separator: "\n").count == 2, "  ... and each message is still exactly one line")
 log.clear(); log.flush()
 check(log.tail(10).split(separator: "\n").count == 1 && log.tail(10).contains("log cleared"), "Clear log leaves only the 'log cleared' line")
+
+// A link put in the log's place must not redirect writing or clearing into another file (SECURITY-REVIEW S-46).
+let fm = FileManager.default
+let victim = ActionLog.dir.appendingPathComponent("victim.txt")
+try? "keep me\n".write(to: victim, atomically: true, encoding: .utf8)
+try? fm.removeItem(at: ActionLog.fileURL)
+try? fm.createSymbolicLink(at: ActionLog.fileURL, withDestinationURL: victim)
+log.write("TEST", "should not land in the victim"); log.flush()
+check((try? String(contentsOf: victim)) == "keep me\n", "a symbolic link in place of the log: nothing is written through it")
+log.clear(); log.flush()
+check((try? String(contentsOf: victim)) == "keep me\n", "a symbolic link in place of the log: Clear log does not empty the file it points at")
+check(log.tail(10).isEmpty, "a symbolic link in place of the log: the Log tab does not show the other file")
+try? fm.removeItem(at: ActionLog.fileURL)
+try? fm.linkItem(at: victim, to: ActionLog.fileURL)               // a hard link: the same file under a second name
+log.write("TEST", "should not land in the victim either"); log.flush()
+log.clear(); log.flush()
+check((try? String(contentsOf: victim)) == "keep me\n", "a hard link in place of the log: not written, not emptied")
+try? fm.removeItem(at: ActionLog.fileURL)
+log.write("TEST", "back to normal"); log.flush()
+check(log.tail(10).contains("back to normal") && mode(ActionLog.fileURL.path) == 0o600, "with the link gone, the log is created again, private (600)")
+
 print(failures == 0 ? "LOG: ALL PASSED" : "LOG: \(failures) FAILED"); exit(failures == 0 ? 0 : 1)

@@ -420,7 +420,7 @@ enum PowerAnalysis {
                         holds: [PowerHold] = [], activity: [PowerActivity] = [], usage: [UsageBucket] = []) -> PowerHistory {
         let all = details(sessions(from: events, now: now), holds: holds, activity: activity, usage: usage)
         let first = all.first?.start ?? .distantFuture
-        return PowerHistory(sessions: all, usageRecorded: usage.contains { Double($0.t + UsageLog.sliceSeconds) > first.timeIntervalSince1970 },
+        return PowerHistory(sessions: all, usageRecorded: usage.contains { Double($0.t) + Double(UsageLog.sliceSeconds) > first.timeIntervalSince1970 },
                             awake: summary(all, state: .awake), asleep: summary(all, state: .asleep),
                             logRead: logRead, from: events.first?.date, to: events.last?.date)
     }
