@@ -67,4 +67,15 @@ check(base.boosted.threshold == 25 && base.boosted.sustain == 3, "boost: 50% for
 base.threshold = 20; base.sustain = 2
 check(base.boosted.threshold == 20 && base.boosted.sustain == 2, "boost: a setting already stricter is kept")
 
+// 1.8.0: agents can be switched off for you, so the common Mac security tools must all be recognised (SECURITY-REVIEW S-59)
+for t in ["com.objective-see.lulu", "/Applications/LuLu.app/Contents/MacOS/LuLu", "com.objective-see.blockblock", "at.obdev.littlesnitch.agent",
+          "com.intego.netupdate", "/Applications/VirusBarrier.app", "com.avira.antivirus", "com.trendmicro.tmsm", "com.f-secure.fsmac",
+          "com.webroot.agent", "uk.co.canimaan.clamxav", "com.symantec.uiagent", "com.kandji.agent", "com.sentinelone.agent"] {
+    check(Policy.isSecurityTool(t), "recognised as a security tool: \(t)")
+}
+for o in ["com.example.lula", "/Applications/Avgustin.app/Contents/MacOS/Avgustin", "com.piriform.CCleaner", "com.google.keystone.agent",
+          "/Users/me/projects/trendy-microsite/node"] {
+    check(!Policy.isSecurityTool(o), "not a security tool: \(o)")
+}
+
 print(failures == 0 ? "POLICY: ALL PASSED" : "POLICY: \(failures) FAILED"); exit(failures == 0 ? 0 : 1)

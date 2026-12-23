@@ -266,7 +266,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func showRowMenu(_ row: ActivityRow) {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        for entry in rowMenuEntries(row) {
+        // Is it kept alive by an agent of your session? (Asked of launchd when the menu opens: one quick `launchctl list`.)
+        let agent = Respawn.keptAliveAgent(forPid: row.pid, name: row.quitBundle.map { AppControl.displayName($0) } ?? row.protectName)
+        for entry in rowMenuEntries(row, keptAliveBy: agent) {
             switch entry {
             case .separator: menu.addItem(.separator())
             case let .item(title, enabled, action):
@@ -282,6 +284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                     case .stopAlwaysSlow(let name): self.setAlwaysSlow(name, false)
                     case .quit(let bundle): self.activity.pendingQuit = bundle
                     case .showStartup(let name): self.activity.select(.startup); self.activity.query = name
+                    case .stopRestarting(let a): self.activity.pendingAgentOff = a
                     case .none: break
                     }
                 }
@@ -319,10 +322,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         let name = plainText(app.localizedName ?? AppControl.displayName(bundle))
         log.write("QUIT", "asked \(name) to quit, like Command-Q (you confirmed)")
+        let oldPid = app.processIdentifier
         guard app.terminate() else { activity.showNotice(tr("macOS did not pass the request on to “%@”.", name), error: true); return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
-            if app.isTerminated { self?.activity.showNotice(tr("Quit “%@”.", name), error: false) }
+            if app.isTerminated { self?.checkRespawn(bundle: bundle, oldPid: oldPid, name: name, triesLeft: 2) }
             else { self?.activity.showNotice(tr("“%@” is still open: it may be asking you to save something.", name), error: false) }
+        }
+    }
+
+    /// After a quit: did the app come back by itself? launchd may wait up to 10 seconds before it restarts a job, so look twice more.
+    private func checkRespawn(bundle: String, oldPid: Int32, name: String, triesLeft: Int) {
+        let again = NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL.path == bundle && $0.processIdentifier != oldPid }
+        guard let back = again else {
+            if triesLeft > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in self?.checkRespawn(bundle: bundle, oldPid: oldPid, name: name, triesLeft: triesLeft - 1) }
+            } else {
+                activity.showNotice(tr("Quit “%@”.", name), error: false)
+            }
+            return
+        }
+        let pid = back.processIdentifier
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let agent = Respawn.keptAliveAgent(forPid: pid, name: name)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.log.write("RESPAWN", "\(name) came back by itself after you quit it\(agent.map { "; restarted by \($0.label)" } ?? "")")
+                if let a = agent { self.activity.pendingAgentOff = a }
+                else { self.activity.showNotice(tr("“%@” started again by itself; macOS did not say what restarted it.", name), error: true) }
+            }
+        }
+    }
+
+    /// Switch an agent off for you, and stop it now if you asked: the same rules as the Startup tab's switch, checked again.
+    private func stopAgent(_ a: AgentRef, stopNow: Bool) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                try StartupControlAction.setEnabled(label: a.label, plistPath: a.plistPath, enable: false, stopNow: stopNow)
+                self?.log.write("STARTUP", "\(a.label) switched off by you\(stopNow ? " and stopped now" : " (applies at the next login)")")
+                DispatchQueue.main.async {
+                    self?.activity.showNotice(stopNow ? tr("“%@” is switched off and stopped. It will not start by itself again until you switch it back on.", a.name)
+                                                      : tr("“%@” will not start at the next login. What is running now keeps running.", a.name), error: false)
+                    self?.activity.refreshStartup()
+                }
+            } catch {
+                var key = "macOS did not accept the change."
+                if let e = error as? StartupError { switch e { case .notAllowed(let k), .failed(let k): key = k } }
+                self?.log.write("REFUSED", "startup \(a.label): \(key)")
+                DispatchQueue.main.async {
+                    self?.activity.showNotice(tr("Could not change “%@”: %@", a.name, tr(key)), error: true)
+                    self?.activity.refreshStartup()
+                }
+            }
         }
     }
 
@@ -491,6 +541,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 trashStorage: { [weak self] item in self?.trashStorage(item) },
                 trashMany: { [weak self] items in self?.trashStorageItems(items) },
                 quitApp: { [weak self] bundle in self?.quitApp(bundle) },
+                stopAgent: { [weak self] agent, stopNow in self?.stopAgent(agent, stopNow: stopNow) },
                 revealStorage: { item in
                     let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library").path
                     if item.path.hasPrefix(home + "/") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)]) }
@@ -800,6 +851,7 @@ func snapshotActivityAndWelcome(prefix: String) -> Never {
         item("homebrew.mxcl.ollama", "ollama", nil, .userAgent, trkey("At login, kept running"), false, false, .toggle),
         item("com.grammarly.ProjectLlama.UpdateService", "Grammarly Desktop Update Service", nil, .userAgent, trkey("At login, kept running"), false, false,
              .settingsOnly(trkey("Switched off in System Settings: turn it back on there"))),
+        { var c = item("com.piriform.CCleaner", "CCleaner", "Piriform Ltd", .systemAgent, trkey("At login, kept running"), true, true, .toggle); c.restartsItself = true; return c }(),
         item("com.microsoft.update.agent", "Microsoft AutoUpdate", "Microsoft AutoUpdate", .systemAgent, trkey("At login, then on a schedule"), true, nil,
              .settingsOnly(trkey("Needs an administrator: use System Settings"))),
         item("com.microsoft.fresno", "Microsoft Defender", "Microsoft Defender", .systemDaemon, trkey("At login, kept running"), true, nil, .locked(trkey("Security tool"))),

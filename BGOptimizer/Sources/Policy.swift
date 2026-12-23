@@ -19,6 +19,11 @@ enum Policy {
         "crowdstrike", "falcon", "sentinel", "sophos", "eset", "malwarebytes", "kaspersky", "norton",
         "mcafee", "bitdefender", "veeam", "acronis", "jamf", "little snitch", "carbon black", "wdav",
         "microsoft defender", "avast",
+        // 1.8.0: agents of these can now be switched off for you, so every common Mac security tool must be recognised
+        "littlesnitch", "obdev", "objective-see", "lulu", "blockblock", "oversight", "knockknock", "intego", "virusbarrier",
+        "netbarrier", "avira", "avg antivirus", "trend micro", "trendmicro", "f-secure", "fsecure", "webroot", "clamxav",
+        "symantec", "cylance", "kandji", "sentinelone", "carbonblack", "cisco secure", "secure endpoint", "elastic endpoint",
+        "huntress", "windscribe", "1blocker", "radio silence", "murus", "vallum",
     ]
     /// Interactive or media apps: reported, never slowed. The label is shown in the Activity window.
     private static let leaveAloneGroups: [(label: String, names: [String])] = [

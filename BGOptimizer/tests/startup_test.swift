@@ -96,12 +96,67 @@ check(state("com.apple.fake") == nil, "  ... and nothing was recorded for it")
 check(refused("com.eset.fake", agents + "/e.plist"), "refused: a security tool")
 check(refused("com.alexxxela.bgoptimizer", agents + "/a.plist"), "refused: this app itself")
 check(refused(testLabel, agents + "/b.plist"), "refused: the plist names a different label")
-check(refused("com.example.demand", "/Library/LaunchAgents/com.microsoft.update.agent.plist"), "refused: a plist outside your own LaunchAgents folder")
+check(refused("com.example.demand", "/Library/LaunchDaemons/com.example.demand.plist"), "refused: a daemon's plist (daemons run as root)")
+check(refused("com.example.demand", "/Library/LaunchAgents/com.example.not-there.plist"), "refused: a system-wide agent entry that does not exist or names another label")
 check(refused("com.example.demand", agents + "/../LaunchAgents/../../etc/hosts"), "refused: path tricks")
 check(refused("bad label; rm -rf /", agents + "/c.plist"), "refused: a label with spaces or shell characters")
 let link = tmp + "/LaunchAgents/link.plist"
 try? FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: "/Library/LaunchAgents/com.microsoft.update.agent.plist")
 check(refused("com.microsoft.update.agent", link), "refused: a symbolic link pointing out of your folder")
+
+// ---- 1.8.0: a system-wide agent (a link straight inside /Library/LaunchAgents, into its app, as CCleaner's are), stand-in folders
+let sysAgents = tmp + "/SysLaunchAgents", fakeApp = tmp + "/Fake.app/Contents/scripts"
+try! FileManager.default.createDirectory(atPath: sysAgents, withIntermediateDirectories: true)
+try! FileManager.default.createDirectory(atPath: fakeApp, withIntermediateDirectories: true)
+let sysLabel = "com.example.bgopt.sysagent.\(UUID().uuidString.prefix(8))"
+(["Label": sysLabel, "ProgramArguments": ["/usr/bin/true"], "KeepAlive": true] as NSDictionary).write(toFile: fakeApp + "/agent.plist", atomically: true)
+try? FileManager.default.createSymbolicLink(atPath: sysAgents + "/\(sysLabel).plist", withDestinationPath: fakeApp + "/agent.plist")
+check(StartupReader.scan(sysAgents).first?.keepAlive == true, "scan: KeepAlive is read through the link (\"restarts itself\")")
+func sysRefused(_ label: String, _ file: String) -> Bool {
+    do { try StartupControlAction.setEnabled(label: label, plistPath: file, enable: false, agentsDir: agents, systemAgentsDir: sysAgents); return false } catch { return true }
+}
+if hasGUIDomain {
+    do { try StartupControlAction.setEnabled(label: sysLabel, plistPath: sysAgents + "/\(sysLabel).plist", enable: false, agentsDir: agents, systemAgentsDir: sysAgents)
+         check(state(sysLabel) == true, "a system-wide agent is switched off for you (read back from launchd)") }
+    catch { check(false, "switching a system-wide agent off for you should work, got \(error)") }
+    try? StartupControlAction.setEnabled(label: sysLabel, plistPath: sysAgents + "/\(sysLabel).plist", enable: true, agentsDir: agents, systemAgentsDir: sysAgents)
+    check(state(sysLabel) == false, "...and on again")
+}
+check(sysRefused("com.apple.fake", sysAgents + "/x.plist") && sysRefused("com.eset.fake", sysAgents + "/x.plist"), "system-wide: macOS and security tools are still refused")
+check(sysRefused(sysLabel, sysAgents + "/sub/../\(sysLabel).plist"), "system-wide: path tricks refused")
+check(sysRefused(sysLabel, fakeApp + "/agent.plist"), "system-wide: the file inside the app, reached not through the agents folder, is refused")
+
+// ---- 1.8.0: labels that are not plain are never offered or acted on (SECURITY-REVIEW S-60)
+check(StartupControlAction.isPlainLabel("com.piriform.CCleaner") && !StartupControlAction.isPlainLabel("com.evil\u{202E}gpj") && !StartupControlAction.isPlainLabel("a b") && !StartupControlAction.isPlainLabel(""), "plain labels only: a direction override or a space is refused")
+check(Respawn.keptAliveAgent(forPid: 4242, name: "x", agentDirs: [agents], launchList: ["com.evil\u{202E}gpj": 4242]) == nil, "a disguised label is never offered to switch off")
+check(Respawn.keptAliveAgent(forPid: 4242, name: "x", agentDirs: [agents], launchList: ["com.objective-see.lulu": 4242]) == nil, "a security tool's agent is never offered to switch off")
+check(Respawn.keptAliveAgent(forPid: 4242, name: "x", agentDirs: [agents], launchList: ["com.apple.Finder": 4242]) == nil, "macOS's own agents are never offered")
+
+// ---- 1.8.0: an agent that restarts its program when it is quit, found and stopped for good (a harmless sleep, your session only)
+if hasGUIDomain {
+    let keepLabel = "com.example.bgopt.keepalive.\(UUID().uuidString.prefix(8))"
+    let keepPlist = agents + "/keep.plist"
+    (["Label": keepLabel, "ProgramArguments": ["/bin/sleep", "600"], "KeepAlive": true, "ThrottleInterval": 1] as NSDictionary).write(toFile: keepPlist, atomically: true)
+    func pidOf(_ l: String) -> Int32? { StartupParsers.parseLaunchList(StartupReaderShell.run("/bin/launchctl", ["list"]))[l] ?? nil }
+    func waitFor(_ secs: Double, _ cond: () -> Bool) -> Bool { let end = Date().addingTimeInterval(secs); while Date() < end { if cond() { return true }; usleep(200_000) }; return cond() }
+    _ = ToolRunner.run("/bin/launchctl", ["bootstrap", "gui/\(getuid())", keepPlist], timeout: 8)
+    let first = waitFor(5) { pidOf(keepLabel) != nil } ? pidOf(keepLabel)! : 0
+    check(first > 0, "a kept-alive test agent runs (pid \(first))")
+    if first > 0 {
+        kill(first, SIGTERM)
+        let back = waitFor(8) { (pidOf(keepLabel) ?? 0) > 0 && pidOf(keepLabel)! != first } ? pidOf(keepLabel)! : 0
+        check(back > 0, "after it is stopped, macOS starts it again by itself (pid \(back)): the CCleaner behaviour")
+        let found = Respawn.keptAliveAgent(forPid: back, name: "Test", agentDirs: [agents])
+        check(found?.label == keepLabel && found?.plistPath == keepPlist, "the agent that restarts it is found from the process number")
+        check(Respawn.keptAliveAgent(forPid: getpid(), name: "x", agentDirs: [agents]) == nil && Respawn.keptAliveAgent(forPid: 1, name: "x") == nil, "a process no agent keeps alive: none found")
+        do { try StartupControlAction.setEnabled(label: keepLabel, plistPath: keepPlist, enable: false, stopNow: true, agentsDir: agents) } catch { check(false, "switch off and stop should work, got \(error)") }
+        check(waitFor(5) { kill(back, 0) != 0 }, "switched off and stopped: the process ends")
+        usleep(3_000_000)
+        check(pidOf(keepLabel) == nil && state(keepLabel) == true, "...and does not come back (3 s later), and stays switched off")
+    }
+    _ = ToolRunner.run("/bin/launchctl", ["bootout", "gui/\(getuid())/\(keepLabel)"], timeout: 8)
+    _ = ToolRunner.run("/bin/launchctl", ["enable", "gui/\(getuid())/\(keepLabel)"], timeout: 8)
+}
 
 // ---- a program that hangs must not hang the app
 let t0 = Date()
@@ -117,7 +172,7 @@ print("  (this Mac: \(items.count) startup items; \(items.filter { if case .togg
 let onCI = ProcessInfo.processInfo.environment["CI"] != nil
 check(!items.isEmpty || onCI, "real read: finds startup items (a CI machine may have none)")
 check(!items.contains { $0.label.hasPrefix("com.apple.") }, "real read: no macOS items listed")
-check(items.allSatisfy { i in if case .toggle = i.control { return i.kind == .userAgent } else { return true } }, "real read: only your own agents can be toggled")
+check(items.allSatisfy { i in if case .toggle = i.control { return i.kind == .userAgent || i.kind == .systemAgent } else { return true } }, "real read: only agents of your session can be toggled, never daemons or login items")
 check(items.allSatisfy { i in if case .toggle = i.control { return !StartupReader.isSecurityTool(i.label + i.name) } else { return true } }, "real read: no security tool is toggleable")
 
 try? FileManager.default.removeItem(atPath: tmp)

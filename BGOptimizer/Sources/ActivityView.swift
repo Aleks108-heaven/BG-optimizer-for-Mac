@@ -15,6 +15,7 @@ struct ActivityActions {
     var trashStorage: (StorageItem) -> Void     // move one item of the Storage tab to the Trash (you confirmed)
     var trashMany: ([StorageItem]) -> Void = { _ in }   // safe cleanup: several items to the Trash (you confirmed)
     var quitApp: (String) -> Void = { _ in }    // quit an app like Command-Q (its .app folder; you confirmed)
+    var stopAgent: (AgentRef, Bool) -> Void = { _, _ in }   // switch an agent off for you; true = also stop it now (you confirmed)
     var revealStorage: (StorageItem) -> Void    // show it in Finder
     var removeDriver: (DriverItem) -> Void      // move a driver file to the backup folder, after you confirmed and gave your password
     var revealDriver: (DriverItem) -> Void      // show it in Finder
@@ -61,6 +62,7 @@ final class ActivityModel: ObservableObject {
     @Published var pendingDriverRemoval: DriverItem?   // a driver waiting for your confirmation before it is moved away
     @Published var pendingTrash: StorageItem?   // an item waiting for your confirmation before it goes to the Trash
     @Published var pendingQuit: String?         // an app (its .app folder) waiting for your confirmation before it is asked to quit
+    @Published var pendingAgentOff: AgentRef?   // an agent that restarts its app, waiting for your choice before it is switched off
     @Published var showCleanup = false          // the safe-cleanup sheet
     @Published var cleanupKinds: Set<Int> = []  // the groups ticked in it (StorageKind raw values)
     @Published var notice: String?              // result of your last action, shown for a few seconds
@@ -465,6 +467,17 @@ struct ActivityView: View {
         } message: { _ in
             Text(tr("It quits the way Command-Q does: it can ask you to save first. Nothing is forced, and you can open it again at any time."))
         }
+        .confirmationDialog(tr("Stop “%@” from restarting itself?", model.pendingAgentOff?.name ?? ""),
+                            isPresented: Binding(get: { model.pendingAgentOff != nil }, set: { if !$0 { model.pendingAgentOff = nil } }),
+                            titleVisibility: .visible, presenting: model.pendingAgentOff) { agent in
+            Button(tr("Switch off and stop it now"), role: .destructive) { actions.stopAgent(agent, true); model.pendingAgentOff = nil }
+            if agent.fromStartupTab {
+                Button(tr("Only from the next login")) { actions.stopAgent(agent, false); model.pendingAgentOff = nil }
+            }
+            Button(tr("Cancel"), role: .cancel) { model.pendingAgentOff = nil }
+        } message: { agent in
+            Text(tr("macOS starts it again whenever it is quit, because its startup agent “%@” asks to be kept running. Switching the agent off stops that for you only: nothing is deleted, the app still opens when you open it, and you can switch it back on in the Startup tab.", plainText(agent.label)))
+        }
         .sheet(isPresented: $model.showCleanup) { cleanupSheet }
         .confirmationDialog(tr("Clear the activity log?"), isPresented: $model.askClearLog, titleVisibility: .visible) {
             Button(tr("Clear log"), role: .destructive) { actions.clearLog() }
@@ -787,8 +800,16 @@ struct ActivityView: View {
     @ViewBuilder private func startupControl(_ item: StartupItem) -> some View {
         switch item.control {
         case .toggle:
-            Toggle("", isOn: Binding(get: { item.enabled ?? true }, set: { actions.setStartup(item, $0) }))
+            Toggle("", isOn: Binding(get: { item.enabled ?? true }, set: { on in
+                // switching off something that restarts itself while it runs: ask whether to stop it now as well
+                if !on, item.restartsItself, item.running == true, let path = item.plistPath {
+                    model.pendingAgentOff = AgentRef(name: item.name, label: item.label, plistPath: path, fromStartupTab: true)
+                } else {
+                    actions.setStartup(item, on)
+                }
+            }))
                 .toggleStyle(.switch).labelsHidden()
+                .help(item.kind == .systemAgent ? tr("Installed for every user of this Mac; switching it here changes it for you only") : "")
                 .accessibilityLabel(tr("Start “%@” at login", item.name))
         case .settingsOnly where item.kind == .systemDaemon && model.adminActions && item.plistPath != nil && item.enabled != nil:
             Toggle("", isOn: Binding(get: { item.enabled ?? true }, set: { actions.setStartup(item, $0) }))
@@ -812,8 +833,8 @@ struct ActivityView: View {
 
     private var startupView: some View {
         VStack(spacing: 0) {
-            InfoBanner(summary: tr("Switch your own login items off or on here. Nothing that is running gets stopped."),
-                       details: tr("Items from your own Library can be switched here. Switching one off only stops it from starting at the next login: nothing running is stopped or deleted, and you can switch it back on. System-wide items need an administrator, so change those in System Settings."),
+            InfoBanner(summary: tr("Switch agents off or on for yourself here. Ones that restart themselves when quit are marked."),
+                       details: tr("Agents run in your session, so you can switch them here, for you only and without a password: your own and the ones apps install for every user (in /Library/LaunchAgents). Switching one off stops it from starting at the next login; nothing is deleted and you can switch it back on. An agent marked “Restarts itself” is started again by macOS whenever it is quit: switching it off is the only way to make quitting stick, and you can stop it at the same time. Daemons run as root, so they need an administrator; login-item apps are changed in System Settings."),
                        open: model.openBanners.contains(.startup), toggle: { model.toggleBanner(.startup) }) {
                 Button(tr("Open Login Items settings"), action: actions.openLoginSettings)
             }
@@ -825,13 +846,21 @@ struct ActivityView: View {
                     TableColumn(tr("Item"), value: \.name) { item in
                         VStack(alignment: .leading, spacing: 0) {
                             Text(item.name).fontWeight(.semibold).lineLimit(1).truncationMode(.tail)
-                            Text(item.developer.map { "\($0) · \(item.label)" } ?? item.label)
+                            Text(item.developer.map { plainText($0) + " · " + plainText(item.label) } ?? plainText(item.label))
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                         }
-                        .help(item.label)
+                        .help(plainText(item.label))
                     }
                     .width(min: 170, ideal: 250)
-                    TableColumn(tr("Starts")) { item in Text(tr(item.startsWhen)).lineLimit(1).truncationMode(.tail).help(tr(item.startsWhen)) }
+                    TableColumn(tr("Starts")) { item in
+                        if item.restartsItself {
+                            Label(tr("Restarts itself"), systemImage: "arrow.clockwise")
+                                .foregroundStyle(Color.slowInk).lineLimit(1)
+                                .help(tr("macOS starts it again whenever it is quit (KeepAlive). Switch it off here to stop that."))
+                        } else {
+                            Text(tr(item.startsWhen)).lineLimit(1).truncationMode(.tail).help(tr(item.startsWhen))
+                        }
+                    }
                         .width(min: 110, ideal: 190)
                     TableColumn(tr("Kind"), value: \.kindRank) { item in kindChip(item.kind) }
                         .width(min: 100, ideal: 130)
@@ -845,7 +874,7 @@ struct ActivityView: View {
                 .stripesOnlyWhenFull(model.filteredStartup.count)
             }
             HStack {
-                Text(tr("Startup items: %d. Switching one off never stops what is running.", model.startup.count))
+                Text(tr("Startup items: %d. Switching one off stops what is running only if you choose that.", model.startup.count))
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if model.startupLoading { ProgressView().controlSize(.small) }

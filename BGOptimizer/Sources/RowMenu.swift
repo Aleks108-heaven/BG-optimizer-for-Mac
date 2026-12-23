@@ -11,6 +11,7 @@ enum RowMenuAction {
     case stopAlwaysSlow(String)   // take it off that list
     case quit(String)             // ask to quit the app (its .app folder); a confirmation comes first
     case showStartup(String)      // open the Startup tab filtered to this app, to switch off its start at login
+    case stopRestarting(AgentRef) // its agent restarts it when quit: offer to switch the agent off (a confirmation comes first)
     case none
 }
 
@@ -20,7 +21,8 @@ enum RowMenuEntry {
 }
 
 /// The items of a row's menu. Only what is allowed is enabled; a locked job says why. (The engine checks again when you act.)
-func rowMenuEntries(_ row: ActivityRow) -> [RowMenuEntry] {
+/// `keptAliveBy`: the agent that restarts this process when it is quit, if any (looked up when the menu opens).
+func rowMenuEntries(_ row: ActivityRow, keptAliveBy agent: AgentRef? = nil) -> [RowMenuEntry] {
     var out: [RowMenuEntry] = []
     if row.canRestore {
         out.append(.item(title: tr("Restore normal priority"), enabled: true, action: .restore))
@@ -53,6 +55,9 @@ func rowMenuEntries(_ row: ActivityRow) -> [RowMenuEntry] {
         let app = AppControl.displayName(bundle)
         energy.append(.item(title: tr("Quit “%@”…", app), enabled: true, action: .quit(bundle)))
         energy.append(.item(title: tr("Does “%@” start by itself?", app), enabled: true, action: .showStartup(app)))
+    }
+    if let a = agent {
+        energy.append(.item(title: tr("Stop “%@” from restarting itself…", a.name), enabled: true, action: .stopRestarting(a)))
     }
     if !energy.isEmpty { out.append(.separator); out += energy }
     return out

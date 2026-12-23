@@ -253,7 +253,6 @@
 "Managed in System Settings" = "Керується в Системних параметрах";
 "That item cannot be changed here." = "Цей елемент не можна змінити тут.";
 "macOS did not accept the change." = "macOS не прийняла зміну.";
-"Items from your own Library can be switched here. Switching one off only stops it from starting at the next login: nothing running is stopped or deleted, and you can switch it back on. System-wide items need an administrator, so change those in System Settings." = "Елементи з вашої власної бібліотеки можна вмикати й вимикати тут. Вимкнення лише забороняє запуск під час наступного входу: нічого, що працює, не зупиняється й не видаляється, а ввімкнути його можна знову. Загальносистемні елементи потребують адміністратора, тому змінюйте їх у Системних параметрах.";
 "Open Login Items settings" = "Відкрити параметри автозапуску";
 "Start “%@” at login" = "Запускати «%@» під час входу";
 "“%@” will start at the next login again." = "«%@» знову запускатиметься під час наступного входу.";
@@ -261,7 +260,6 @@
 "Could not change “%@”: %@" = "Не вдалося змінити «%1$@»: %2$@";
 "Reading startup items (a few seconds)…" = "Зчитування елементів автозапуску (кілька секунд)…";
 "Nothing starts by itself." = "Нічого не запускається саме.";
-"Startup items: %d. Switching one off never stops what is running." = "Елементів автозапуску: %d. Вимкнення ніколи не зупиняє те, що вже працює.";
 "Refresh" = "Оновити";
 
 /* Storage tab */
@@ -326,7 +324,6 @@
 "macOS does not say who installed it." = "macOS не повідомляє, хто його встановив.";
 
 /* Collapsible explanations, status strip */
-"Switch your own login items off or on here. Nothing that is running gets stopped." = "Тут можна вимкнути або ввімкнути власні елементи автозапуску. Те, що вже працює, не зупиняється.";
 "Nothing is deleted automatically: you choose each item, and the Trash can undo it." = "Нічого не видаляється автоматично: ви самі обираєте кожен елемент, а Кошик дозволяє скасувати дію.";
 "More" = "Докладніше";
 "Less" = "Згорнути";
@@ -558,3 +555,19 @@
 "items.one" = "%d елемент";
 "items.few" = "%d елементи";
 "items.many" = "%d елементів";
+
+/* 1.8.0: system-wide agents for you, restarts itself */
+"Agents run in your session, so you can switch them here, for you only and without a password: your own and the ones apps install for every user (in /Library/LaunchAgents). Switching one off stops it from starting at the next login; nothing is deleted and you can switch it back on. An agent marked “Restarts itself” is started again by macOS whenever it is quit: switching it off is the only way to make quitting stick, and you can stop it at the same time. Daemons run as root, so they need an administrator; login-item apps are changed in System Settings." = "Агенти працюють у вашому сеансі, тож їх можна перемикати тут — лише для вас і без пароля: і ваші власні, і ті, що застосунки встановлюють для всіх користувачів (у /Library/LaunchAgents). Вимкнений агент не запуститься під час наступного входу; нічого не видаляється, і його можна ввімкнути знову. Агент із позначкою «Перезапускає себе» macOS запускає знову щоразу, коли його закривають: лише вимкнувши його, можна закрити такий застосунок назавжди, і зупинити його можна тут же. Демони працюють від імені root, тож для них потрібен адміністратор; об’єкти входу змінюють у Системних параметрах.";
+"Installed for every user of this Mac; switching it here changes it for you only" = "Встановлено для всіх користувачів цього Mac; перемикач тут змінює його лише для вас";
+"Only from the next login" = "Лише з наступного входу";
+"Restarts itself" = "Перезапускає себе";
+"Stop “%@” from restarting itself?" = "Не давати «%@» перезапускатися?";
+"Stop “%@” from restarting itself…" = "Не давати «%@» перезапускатися…";
+"Switch agents off or on for yourself here. Ones that restart themselves when quit are marked." = "Тут можна вмикати й вимикати агентів для себе. Ті, що перезапускаються після закриття, позначено.";
+"Switch off and stop it now" = "Вимкнути й зупинити зараз";
+"macOS starts it again whenever it is quit (KeepAlive). Switch it off here to stop that." = "macOS запускає його знову щоразу, коли його закривають (KeepAlive). Вимкніть його тут, щоб це припинити.";
+"macOS starts it again whenever it is quit, because its startup agent “%@” asks to be kept running. Switching the agent off stops that for you only: nothing is deleted, the app still opens when you open it, and you can switch it back on in the Startup tab." = "macOS запускає його знову щоразу, коли його закривають, бо його агент автозапуску «%@» просить тримати його працюючим. Вимкнення агента зупиняє це лише для вас: нічого не видаляється, застосунок і далі відкривається, коли ви його відкриваєте, а агент можна ввімкнути знову на вкладці «Автозапуск».";
+"“%@” is switched off and stopped. It will not start by itself again until you switch it back on." = "«%@» вимкнено й зупинено. Сам він більше не запуститься, доки ви його не ввімкнете.";
+"“%@” started again by itself; macOS did not say what restarted it." = "«%@» знову запустився сам; macOS не повідомила, що саме його перезапустило.";
+"Its label has unusual characters, so it is not changed here" = "Його мітка містить незвичні символи, тож тут його не змінюють";
+"Startup items: %d. Switching one off stops what is running only if you choose that." = "Елементів автозапуску: %d. Вимкнення зупиняє те, що вже працює, лише якщо ви це оберете.";
