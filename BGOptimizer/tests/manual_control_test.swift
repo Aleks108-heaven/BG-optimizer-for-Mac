@@ -47,6 +47,7 @@ func isConfirm(_ r: ActivityRow?) -> Bool { if case .confirm? = r.map({ $0.acces
 func isLocked(_ r: ActivityRow?) -> Bool { if case .locked? = r.map({ $0.access }) { return true }; return false }
 
 at(3)   { print("rows offered before any action")
+          waitUntil(10) { rows[sleeper] != nil && rows[chrome] != nil }      // a busy machine can be late with the first rows
           check(isOK(rows[sleeper]), "normal job may be slowed directly")
           check(isConfirm(rows[chrome]), "browser-like job needs a confirmation")
           check((rows[sleeper]?.memBytes ?? 0) > 100_000, "the row carries the memory the process uses (read only)")

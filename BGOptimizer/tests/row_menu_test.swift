@@ -32,5 +32,7 @@ for lang in [AppLanguage.english, .ukrainian] {
     let onList = rowMenuEntries(row(access: .locked, restore: true, stickyEntry: "spotify"))
     check(has(onList) { if case .stopAlwaysSlow("spotify") = $0 { return true }; return false } && !has(onList) { if case .alwaysSlow = $0 { return true }; return false }, "on the always-slow list: only 'stop always slowing'")
     check(!has(system) { if case .quit = $0 { return true }; return false } && !has(system) { if case .alwaysSlow = $0 { return true }; return false }, "system process: no quit, no always-slow")
+    let disguised = rowMenuEntries(row(access: .ok, quit: "/Users/me/Downloads/Invoice\u{202E}gpj.app"))
+    check(titles(disguised).allSatisfy { !$0.unicodeScalars.contains { $0.value == 0x202E } }, "a disguised app name never reaches the menu with its direction override")
 }
 print(failures == 0 ? "ROW MENU: ALL PASSED" : "ROW MENU: \(failures) FAILED"); exit(failures == 0 ? 0 : 1)

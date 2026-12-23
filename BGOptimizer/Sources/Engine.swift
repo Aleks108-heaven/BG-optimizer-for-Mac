@@ -581,11 +581,12 @@ final class Engine {
             }
             let bgList = cfg.backgroundApps.map { $0.lowercased() }
             let stickyEntry = bgList.isEmpty ? nil : Policy.matchedUserEntry(path: path, extra: bgList)
-            rows.append(ActivityRow(pid: pid, start: s.start, name: name, protectName: Policy.appName(path: path), userEntry: userEntry,
+            let appName = plainText(Policy.appName(path: path))        // shown in menus: cleaned like every other name
+            rows.append(ActivityRow(pid: pid, start: s.start, name: name, protectName: appName, userEntry: userEntry,
                                     cpu: p, status: status, detail: detail, access: access, confirmText: confirm, lockReason: lock,
                                     canRestore: slowed[pid] != nil, canProtect: userEntry == nil && verdict != .never && !path.isEmpty,
                                     memBytes: ProcTable.memoryFootprint(pid) ?? 0, watts: lastWatts[pid] ?? 0, pShare: lastPShare[pid],
-                                    stickyName: (verdict == .never || path.isEmpty || stickyEntry != nil) ? nil : Policy.appName(path: path),
+                                    stickyName: (verdict == .never || path.isEmpty || stickyEntry != nil) ? nil : appName,
                                     stickyEntry: stickyEntry, quitBundle: AppControl.quittableBundle(path: path, ownBundle: ownBundle)))
         }
         rows.sort { $0.cpu > $1.cpu }

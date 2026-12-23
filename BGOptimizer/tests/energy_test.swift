@@ -83,4 +83,14 @@ let d = PowerAnalysis.details(session, holds: [], activity: [], usage: [UsageBuc
 check(d.drained == [NamedAmount(name: "Edge", amount: 3600)], "a session shows what used the most energy (under 0.01 Wh is left out)")
 check(BatteryNow.fullWattHours().map { (10...200).contains($0) } ?? true, "a full battery's size, if this Mac has one, is a sensible number of watt-hours")
 
+// --- names and lists that come from outside (SECURITY-REVIEW S-57, S-58) ------------------------------------------------------------
+check(!AppControl.displayName("/Users/me/Downloads/Invoice\u{202E}gpj.app").unicodeScalars.contains { $0.value == 0x202E }, "an app's name in Quit is cleaned of a direction override")
+var big = Settings(); big.backgroundApps = (0..<200_000).map { "app\($0)" } + ["evil\u{202E}name"]; big.protectedApps = (0..<5000).map { "p\($0)" }
+let tidy = big.clamped()
+check(tidy.backgroundApps.count == 200 && tidy.protectedApps.count == 200 && big.config.backgroundApps.count == 200, "an oversized list from the preferences is cut to 200 entries")
+check(Settings.tidyList([String(repeating: "a", count: 500), "ok", "  ", "bad\u{202E}x"]) == ["ok", "bad x"], "entries over 200 characters or empty are dropped; names are cleaned")
+let engineList = big.config.backgroundApps                      // the engine gets this once, when the settings change
+let t1 = Date(); for _ in 0..<300 { _ = Policy.matchedUserEntry(path: "/Applications/Some.app/Contents/MacOS/Some", extra: engineList) }
+check(Date().timeIntervalSince(t1) < 1, String(format: "...so one engine pass over 300 processes stays well under the 5-second interval (%.3f s)", Date().timeIntervalSince(t1)))
+
 print(failures == 0 ? "ENERGY: ALL PASSED" : "ENERGY: \(failures) FAILED"); exit(failures == 0 ? 0 : 1)

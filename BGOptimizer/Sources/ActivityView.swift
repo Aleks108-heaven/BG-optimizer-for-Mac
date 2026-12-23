@@ -476,7 +476,7 @@ struct ActivityView: View {
 
     private func appName(_ bundle: String?) -> String {
         guard let b = bundle else { return "" }
-        return ((b as NSString).lastPathComponent as NSString).deletingPathExtension
+        return AppControl.displayName(b)
     }
 
     private func noticeBar(_ text: String) -> some View {

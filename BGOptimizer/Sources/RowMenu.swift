@@ -50,7 +50,7 @@ func rowMenuEntries(_ row: ActivityRow) -> [RowMenuEntry] {
         energy.append(.item(title: tr("Always slow “%@” in the background", name), enabled: true, action: .alwaysSlow(name)))
     }
     if let bundle = row.quitBundle {
-        let app = ((bundle as NSString).lastPathComponent as NSString).deletingPathExtension
+        let app = AppControl.displayName(bundle)
         energy.append(.item(title: tr("Quit “%@”…", app), enabled: true, action: .quit(bundle)))
         energy.append(.item(title: tr("Does “%@” start by itself?", app), enabled: true, action: .showStartup(app)))
     }
