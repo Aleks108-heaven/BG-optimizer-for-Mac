@@ -56,3 +56,11 @@ enum PrivateFile {
         return try? h.read(upToCount: limit) ?? Data()
     }
 }
+
+/// A folder override used only by the automated tests (BGOPT_LOG_DIR, BGOPT_STATE_DIR). The real app, with its own bundle identifier,
+/// ignores them, so nothing that can set an environment variable for it can move where it writes. The tests run copies under
+/// another identifier.
+func testFolderOverride(_ key: String) -> String? {
+    guard Bundle.main.bundleIdentifier != "com.alexxxela.bgoptimizer", let v = ProcessInfo.processInfo.environment[key], v.hasPrefix("/") else { return nil }
+    return v
+}

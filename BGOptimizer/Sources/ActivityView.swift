@@ -679,10 +679,9 @@ struct ActivityView: View {
 
     /// Game & AI mode is on: say why, and what it changes.
     private func boostBanner(_ b: Boost) -> some View {
-        let why = b.kind == .game ? tr("%@ is in front", b.name) : tr("%@ is working", b.name)
-        return Label(tr("Game & AI mode: %@. Other background jobs are slowed sooner (over %d%% of a core for %d seconds); %@ itself is never slowed.",
-                        why, Int(Config.boostThreshold), Config.boostSamples * 5, b.name),
-                     systemImage: b.kind == .game ? "gamecontroller" : "cpu")
+        Label(tr("Game & AI mode: %@. Other background jobs are slowed sooner (over %d%% of a core for %d seconds); %@ itself is never slowed.",
+                 tr("%@ is in front", b.name), Int(Config.boostThreshold), Config.boostSamples * 5, b.name),
+              systemImage: "gamecontroller")
             .font(.callout)
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1139,7 +1138,8 @@ struct ActivityView: View {
 
     /// "Contacts sync (AddressBookSourceSync)" for a macOS process we know; the name as it is otherwise.
     private func processName(_ n: String) -> String {
-        PowerAnalysis.knownProcess(n).map { tr($0) + " (" + n + ")" } ?? n
+        if n == PowerAnalysis.unverified { return tr("Other programs (no longer running, so not checked)") }
+        return PowerAnalysis.knownProcess(n).map { tr($0) + " (" + n + ")" } ?? n
     }
 
     private func timesList(_ list: [NamedAmount], plain: Bool = false) -> String {

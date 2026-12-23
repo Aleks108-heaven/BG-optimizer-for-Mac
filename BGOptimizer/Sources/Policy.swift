@@ -99,17 +99,4 @@ enum Policy {
     static func verdict(path: String, extra: [String] = [], allowAI: Bool = false) -> Verdict {
         classify(path: path, extra: extra, allowAI: allowAI).verdict
     }
-
-    /// Is this program a local AI host (Ollama, LM Studio, llama.cpp, ...)? Used by Game & AI mode to notice a model at work.
-    static func isAIHost(_ path: String) -> Bool {
-        !path.isEmpty && matches(components(path), aiHosts)
-    }
-
-    /// Is this app a game? Its own Info.plist says so (the App Store category "public.app-category.games" or one of the game
-    /// subcategories, such as "public.app-category.action-games"), or it was installed by Steam. Read once per app by the engine.
-    static func looksLikeGame(path: String, category: String?) -> Bool {
-        if let c = category?.lowercased(), c.hasPrefix("public.app-category."), c.hasSuffix("games") { return true }
-        let p = path.lowercased()
-        return p.contains("/steamapps/common/")
-    }
 }

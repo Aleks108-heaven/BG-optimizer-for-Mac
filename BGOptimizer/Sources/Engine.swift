@@ -7,7 +7,8 @@ struct Config {
     var interval = 5.0       // seconds between samples
     var calmFactor = 0.25    // below threshold * calmFactor counts as calm
     var dryRun = false
-    var boost = true         // Game & AI mode: slow other jobs sooner while a game is in front or a local AI model works
+    var boost = true         // Game & AI mode: slow other jobs sooner while one of your chosen apps is in front
+    var boostApps: [TrustedApp] = []   // the apps you chose for it, bound to their code signature
     var allowAI = false      // local AI hosts may be slowed like other jobs (off: they are protected)
     var recordUsage = true   // keep which apps were busy, in 10-minute slices, for the Battery tab
 
@@ -22,11 +23,9 @@ struct Config {
     static let boostSamples = 3
 }
 
-/// Game & AI mode: what is going on that deserves the Mac's full attention.
+/// Game & AI mode: one of the apps you chose is in front, so it gets the Mac's full attention.
 struct Boost: Equatable {
-    enum Kind: Equatable { case game, ai }
-    let kind: Kind
-    let name: String         // the game, or the AI app ("Ollama", "LM Studio")
+    let name: String         // the app, as you chose it
 }
 
 struct Slowed: Codable {
@@ -111,9 +110,9 @@ final class Engine {
     private let usage = UsageLog()
     private var boost: Boost?
     private var boostSeen: UInt64 = 0                // when the reason for Game & AI mode was last seen (uptime, ns)
-    private var gameCache: [String: Bool] = [:]      // app bundle path -> is it a game (read from its Info.plist once)
-    /// Game & AI mode stays on this long after its reason was last seen, so it does not flicker between the tokens of an answer.
-    private static let boostLinger: UInt64 = 30_000_000_000
+    private var trustCache: (pid: Int32, start: UInt64, app: TrustedApp?)?   // the app in front: is it one of yours (signature checked once)
+    /// Game & AI mode stays on this long after your app left the front, so a quick look at another window does not end it.
+    private static let boostLinger: UInt64 = 20_000_000_000
 
     /// Called on the main queue when Game & AI mode starts, changes or ends.
     var onBoost: ((Boost?) -> Void)?
@@ -143,8 +142,9 @@ final class Engine {
     func update(_ cfg: Config, protectedApps: [String]) {
         q.async {
             if self.base.recordUsage && !cfg.recordUsage { self.usage.discard(); UsageLog.clear() }   // you switched it off: forget what was kept
+            if self.base.boostApps != cfg.boostApps { self.trustCache = nil }
             self.base = cfg
-            if !cfg.boost { self.setBoost(nil) }
+            if !cfg.boost || cfg.boostApps.isEmpty { self.setBoost(nil) }
             self.cfg = self.boost != nil ? cfg.boosted : cfg
             self.extraProtected = protectedApps.map { $0.lowercased() }
             self.classifyCache.removeAll()
@@ -312,7 +312,7 @@ final class Engine {
         pathCache = pathCache.filter { snap[$0.key]?.start == $0.value.start }
         let frontApp = NSWorkspace.shared.frontmostApplication
         if base.recordUsage { recordUsage(snap, pct, front: frontApp, seconds: seconds) }
-        if base.boost { updateBoost(snap, pct, front: frontApp, now: now) }
+        if base.boost { updateBoost(snap, front: frontApp, now: now) }
         let inFront = frontChecker(snap)
 
         let held = Self.sleepAssertionHolders()
@@ -351,26 +351,19 @@ final class Engine {
         usage.add(cpu: byApp, front: front?.localizedName, seconds: seconds)
     }
 
-    /// Game & AI mode: on while a game is in front or a local AI host is busy (over 20% of a core), and for 30 seconds after.
-    private func updateBoost(_ snap: [Int32: ProcSample], _ pct: [Int32: Double], front: NSRunningApplication?, now: UInt64) {
+    /// Game & AI mode: on while one of the apps you chose is in front, and for 20 seconds after. Nothing a program says about itself
+    /// (its name, its category) turns it on: the app in front must be one you picked, and its running code must pass macOS's
+    /// signature check with the same developer (or, without a developer ID, be the same build) as when you picked it.
+    private func updateBoost(_ snap: [Int32: ProcSample], front: NSRunningApplication?, now: UInt64) {
         var found: Boost?
-        if let app = front, let url = app.bundleURL {
-            let isGame: Bool
-            if let hit = gameCache[url.path] { isGame = hit } else {
-                isGame = Policy.looksLikeGame(path: url.path, category: Bundle(url: url)?.infoDictionary?["LSApplicationCategoryType"] as? String)
-                if gameCache.count > 500 { gameCache.removeAll() }
-                gameCache[url.path] = isGame
+        if let app = front, !base.boostApps.isEmpty, let start = snap[app.processIdentifier]?.start {
+            let pid = app.processIdentifier
+            let trusted: TrustedApp?
+            if let c = trustCache, c.pid == pid, c.start == start { trusted = c.app } else {
+                trusted = TrustedApps.match(path: cachedPath(pid, start), in: base.boostApps, identity: { CodeIdentity.ofProcess(pid) })
+                trustCache = (pid, start, trusted)
             }
-            if isGame { found = Boost(kind: .game, name: plainText(app.localizedName ?? url.deletingPathExtension().lastPathComponent)) }
-        }
-        if found == nil && !base.allowAI {        // with local AI allowed to be slowed, it is not a reason to slow others sooner
-            var best: (cpu: Double, name: String)?
-            for (pid, p) in pct where p >= 20 {
-                guard let start = snap[pid]?.start else { continue }
-                let path = cachedPath(pid, start)
-                if Policy.isAIHost(path), p > (best?.cpu ?? 0) { best = (p, Policy.appName(path: path)) }
-            }
-            if let b = best { found = Boost(kind: .ai, name: plainText(b.name)) }
+            if let t = trusted { found = Boost(name: t.name) }
         }
         if let f = found {
             boostSeen = now
@@ -386,7 +379,7 @@ final class Engine {
         boost = b
         cfg = b != nil ? base.boosted : base
         if let b = b {
-            log.write("BOOST", "on: \(b.kind == .game ? "game in front" : "local AI working"), \(b.name); others slowed over \(Int(cfg.threshold))% for \(cfg.sustain * Int(cfg.interval))s")
+            log.write("BOOST", "on: \(b.name) in front (your app, signature checked); others slowed over \(Int(cfg.threshold))% for \(cfg.sustain * Int(cfg.interval))s")
         } else if was != nil {
             log.write("BOOST", "off")
         }

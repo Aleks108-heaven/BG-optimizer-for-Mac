@@ -61,16 +61,6 @@ check(Policy.classify(path: ollama).verdict == .never && Policy.classify(path: o
 check(Policy.classify(path: ollama, allowAI: true).verdict == .ok && Policy.classify(path: lmHelper, allowAI: true).verdict == .ok, "local AI: may be slowed when you allow it")
 check(Policy.classify(path: ollama, extra: ["ollama"], allowAI: true).verdict == .never, "local AI: your protected list still wins")
 check(Policy.classify(path: "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder", allowAI: true).verdict == .never, "allowing AI changes nothing for system processes")
-check(Policy.isAIHost(ollama) && Policy.isAIHost(lmHelper) && Policy.isAIHost("/opt/homebrew/bin/llama-server") && !Policy.isAIHost("/usr/bin/python3") && !Policy.isAIHost(""), "AI host detection: Ollama, LM Studio helpers, llama-server; not python or nothing")
-check(!Policy.isAIHost("/Applications/Janitor.app/Contents/MacOS/Janitor") && !Policy.isAIHost("/Users/me/bin/llmsomething"), "AI host detection: a name that merely starts like one is not taken for one")
-
-// Games: the app's own category, or a Steam install.
-check(Policy.looksLikeGame(path: "/Applications/Some.app", category: "public.app-category.games"), "game: the games category")
-check(Policy.looksLikeGame(path: "/Applications/Some.app", category: "public.app-category.action-games") && Policy.looksLikeGame(path: "/x.app", category: "PUBLIC.APP-CATEGORY.STRATEGY-GAMES"), "game: a games subcategory, any letter case")
-check(Policy.looksLikeGame(path: "/Users/me/Library/Application Support/Steam/steamapps/common/Hades/Hades.app", category: nil), "game: installed by Steam")
-check(!Policy.looksLikeGame(path: "/Applications/Xcode.app", category: "public.app-category.developer-tools") && !Policy.looksLikeGame(path: "/Applications/Steam.app", category: nil), "not a game: a developer tool, or the Steam client itself")
-check(!Policy.looksLikeGame(path: "/x.app", category: "games") && !Policy.looksLikeGame(path: "/x.app", category: ""), "not a game: a category that is not Apple's form")
-
 // Game & AI mode's stricter rule never loosens your own.
 var base = Config(); base.threshold = 50; base.sustain = 12
 check(base.boosted.threshold == 25 && base.boosted.sustain == 3, "boost: 50% for 60 s becomes 25% for 15 s")

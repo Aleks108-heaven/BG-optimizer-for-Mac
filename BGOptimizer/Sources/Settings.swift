@@ -9,8 +9,16 @@ struct Settings: Codable, Equatable {
     var protectedApps: [String] = []
     var observeOnly = false          // report what would be slowed, change nothing
     var language: AppLanguage = .system
-    var adminActions = false         // allow the few changes that ask for your administrator password (remove a driver, switch a daemon)
+    /// Allow the few changes that ask for your administrator password (remove a driver, switch a daemon). NEVER saved: it is off every
+    /// time the app starts, so another program of yours cannot switch it on behind your back by editing the preferences.
+    var adminActions = false
+
+    /// What is saved. `adminActions` is left out on purpose (see above).
+    enum CodingKeys: String, CodingKey {
+        case threshold, sustainSeconds, protectedApps, observeOnly, language, boost, boostApps, slowLocalAI, recordUsage
+    }
     var boost = true                 // Game & AI mode
+    var boostApps: [TrustedApp] = [] // the apps that turn it on, bound to their code signature
     var slowLocalAI = false          // local AI hosts may be slowed in the background like other jobs
     var recordUsage = true           // remember which apps were busy (for the Battery tab's sessions)
 
@@ -24,8 +32,8 @@ struct Settings: Codable, Equatable {
         protectedApps = try c.decodeIfPresent([String].self, forKey: .protectedApps) ?? []
         observeOnly = try c.decodeIfPresent(Bool.self, forKey: .observeOnly) ?? false
         language = try c.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .system
-        adminActions = try c.decodeIfPresent(Bool.self, forKey: .adminActions) ?? false
         boost = try c.decodeIfPresent(Bool.self, forKey: .boost) ?? true
+        boostApps = try c.decodeIfPresent([TrustedApp].self, forKey: .boostApps) ?? []
         slowLocalAI = try c.decodeIfPresent(Bool.self, forKey: .slowLocalAI) ?? false
         recordUsage = try c.decodeIfPresent(Bool.self, forKey: .recordUsage) ?? true
     }
@@ -56,6 +64,7 @@ struct Settings: Codable, Equatable {
         c.sustain = max(1, Int((Double(sustainSeconds) / c.interval).rounded(.up)))
         c.dryRun = observeOnly
         c.boost = boost
+        c.boostApps = boostApps
         c.allowAI = slowLocalAI
         c.recordUsage = recordUsage
         return c

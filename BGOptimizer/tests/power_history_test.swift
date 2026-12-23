@@ -162,6 +162,31 @@ let use = [UsageBucket(t: 5400, c: ["Xcode": 600], f: ["Xcode": 600]), UsageBuck
 let withUse = PowerAnalysis.details(ses, holds: [], activity: [], usage: use)[0]
 check(withUse.busiest.first?.name == "Xcode" && abs((withUse.busiest.first?.amount ?? 0) - 600) < 0.01, "usage: Xcode 300 s in a whole slice + 600 s in half a slice = 600 s; a slice before the session counts nothing")
 check(withUse.busiest.contains { $0.name == "Safari" } && !withUse.busiest.contains { $0.name == "Late" } && withUse.inFront.first?.name == "Safari", "usage: Safari counted, a later slice ignored, Safari was in front")
+// names in the power log are kept only if the live process confirms them (another account could call itself coreaudiod)
+check(PowerLogParser.parseAssertion(rel)?.pid == 52374, "the PID is read from an assertion line")
+let me: UInt32 = 501
+let plog = PowerLog(events: [], holds: [PowerHold(pid: 10, process: "coreaudiod", start: Date(timeIntervalSince1970: 5000), end: Date(timeIntervalSince1970: 6000)),
+                                        PowerHold(pid: 11, process: "coreaudiod", start: Date(timeIntervalSince1970: 5000), end: Date(timeIntervalSince1970: 6000))],
+                     activity: [PowerActivity(date: Date(timeIntervalSince1970: 5000), process: "Safari", pid: 12),
+                                PowerActivity(date: Date(timeIntervalSince1970: 5000), process: "Safari", pid: 13),
+                                PowerActivity(date: Date(timeIntervalSince1970: 5000), process: "mDNSResponder", pid: 14),
+                                PowerActivity(date: Date(timeIntervalSince1970: 5000), process: "gone", pid: 15),
+                                PowerActivity(date: Date(timeIntervalSince1970: 5000), process: "AddressBookSourceSy", pid: 16),
+                                PowerActivity(date: Date(timeIntervalSince1970: 5000), process: "helperd", pid: 17)])
+let facts: [Int32: PowerAnalysis.ProcessFacts] = [
+    10: .init(uid: 202, start: 100, path: "/usr/sbin/coreaudiod"),                               // macOS's own: kept
+    11: .init(uid: 502, start: 100, path: "/Users/other/coreaudiod"),                            // another account's look-alike: refused
+    12: .init(uid: 501, start: 100, path: "/Applications/Safari.app/Contents/MacOS/Safari"),     // yours: kept
+    13: .init(uid: 501, start: 9000, path: "/Applications/Safari.app/Contents/MacOS/Safari"),    // started after the line: another process, refused
+    14: .init(uid: 65, start: 100, path: "/usr/sbin/mDNSResponder"),                             // macOS's own: kept
+    16: .init(uid: 0, start: 100, path: "/System/Library/PrivateFrameworks/AddressBookCore.framework/AddressBookSourceSync"),  // a cut name: kept
+    17: .init(uid: 0, start: 100, path: "/usr/libexec/otherd"),                                 // the number now belongs to another program: refused
+]
+let v = PowerAnalysis.verifyNames(plog, me: me) { facts[$0] }
+check(v.holds.map { $0.process } == ["coreaudiod", PowerAnalysis.unverified], "macOS's coreaudiod is kept; another account's program calling itself coreaudiod is not")
+check(v.activity.map { $0.process } == ["Safari", PowerAnalysis.unverified, "mDNSResponder", PowerAnalysis.unverified, "AddressBookSourceSy", PowerAnalysis.unverified],
+      "kept: yours, macOS's, a name cut short; refused: a newer process with a reused number, one no longer running, a number now used by another program")
+check(PowerAnalysis.knownProcess(PowerAnalysis.unverified) == nil && !PowerAnalysis.unverified.unicodeScalars.allSatisfy { $0.properties.generalCategory != .control }, "the 'not checked' marker can never be a real (cleaned) name")
 check(PowerAnalysis.knownProcess("mDNSResponder") == "Network discovery" && PowerAnalysis.knownProcess("something") == nil, "a plain name for a known macOS process, none for others")
 
 // --- the whole thing, from text to history ---------------------------------------------------------------------------------------------

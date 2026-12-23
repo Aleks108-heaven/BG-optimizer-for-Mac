@@ -84,10 +84,10 @@ struct PanelView: View {
     /// Game & AI mode is on: one line, with what it changes in the tooltip.
     private func boostNote(_ b: Boost) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: b.kind == .game ? "gamecontroller.fill" : "cpu.fill").accessibilityHidden(true)
+            Image(systemName: "gamecontroller.fill").accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(tr("Game & AI mode")).font(.caption.bold())
-                Text(b.kind == .game ? tr("%@ is in front", b.name) : tr("%@ is working", b.name)).font(.caption).lineLimit(1).truncationMode(.tail)
+                Text(tr("%@ is in front", b.name)).font(.caption).lineLimit(1).truncationMode(.tail)
             }
             Spacer(minLength: 0)
         }

@@ -416,7 +416,6 @@
 "Drivers are listed here. Removing one needs Administrator actions (Settings) and your password." = "Тут показано драйвери. Щоб прибрати один, потрібні «Дії адміністратора» (Параметри) і ваш пароль.";
 "Drivers: %d. Nothing is changed unless you remove one." = "Драйверів: %d. Нічого не змінюється, доки ви не приберете один.";
 "It is moved, not deleted, to a backup folder (%@), so you can move it back. Software that still needs it may stop working." = "Його переміщено, а не видалено, у резервну теку (%@), тож можна повернути назад. Програми, яким він ще потрібен, можуть перестати працювати.";
-"Lets Drivers and Startup offer changes that need your Mac password. macOS asks for it each time; this app never sees or keeps it." = "Дає змогу в «Драйверах» і «Автозапуску» пропонувати зміни, що потребують пароля Mac. macOS питає його щоразу; застосунок його не бачить і не зберігає.";
 "Moved “%@” to %@." = "«%@» переміщено до %@.";
 "No password was given in time, so nothing changed." = "Пароль не ввели вчасно, тож нічого не змінилося.";
 "Nothing changed: the password was not given, or macOS refused." = "Нічого не змінилося: пароль не ввели або macOS відмовила.";
@@ -437,7 +436,6 @@
 
 /* 1.6.0: Game & AI mode, graphics load, battery sessions with details */
 "%@ is in front" = "%@ на передньому плані";
-"%@ is working" = "%@ працює";
 "%@ left" = "залишилось %@";
 "%@ to full" = "до повного заряду %@";
 "A full battery: about %@" = "Повного заряду: приблизно на %@";
@@ -489,7 +487,6 @@
 "Today" = "Сьогодні";
 "USB device" = "USB-пристрій";
 "Which apps were busy is recorded from now on, while BG Optimizer is switched on (Settings can turn it off)." = "Відтепер, поки BG Optimizer увімкнено, записується, які застосунки працювали (це можна вимкнути в Параметрах).";
-"While a game is in front or a local AI model (Ollama, LM Studio…) is working, other background jobs are slowed sooner: over %d%% of a core for %d seconds. The game or the AI itself is never slowed, so it gets more of the Mac." = "Коли гра на передньому плані або працює локальна модель ШІ (Ollama, LM Studio…), інші фонові завдання сповільнюються раніше: понад %1$d%% ядра протягом %2$d с. Саму гру чи ШІ ніколи не сповільнюють, тож їм дістається більше ресурсів Mac.";
 "Woke by itself" = "Прокидався сам";
 "Working hard" = "Інтенсивна робота";
 "Yesterday" = "Учора";
@@ -501,3 +498,12 @@
 "A local model loads the graphics chip and memory in proportion to its size: a smaller or more compressed model (for example 4-bit) heats the Mac far less." = "Локальна модель навантажує графічний процесор і пам’ять пропорційно своєму розміру: менша або сильніше стиснена модель (наприклад, 4-бітна) гріє Mac значно менше.";
 "Ollama keeps a model in memory for 5 minutes after the last answer, LM Studio until you eject it. Unload it when you are done to give the memory back." = "Ollama тримає модель у пам’яті 5 хвилин після останньої відповіді, LM Studio — доки ви її не вивантажите. Вивантажте модель, коли закінчите, щоб звільнити пам’ять.";
 "On battery, Low Power Mode slows the chip for everything, games and AI included: cooler and quieter, but slower." = "Від акумулятора режим низького енергоспоживання сповільнює чип для всього, зокрема ігор і ШІ: холодніше й тихіше, але повільніше.";
+"Apps that turn it on" = "Застосунки, що його вмикають";
+"Developer ID %@" = "ID розробника %@";
+"Its code signature is missing or does not check out, so it cannot be trusted." = "Його цифрового підпису немає або він не проходить перевірку, тож довіряти йому не можна.";
+"Lets Drivers and Startup offer changes that need your Mac password. macOS asks for it each time; this app never sees or keeps it. Off again every time the app starts." = "Дає змогу в «Драйверах» і «Автозапуску» пропонувати зміни, що потребують пароля Mac. macOS питає його щоразу; застосунок його не бачить і не зберігає. Вимикається знову під час кожного запуску застосунку.";
+"None yet. Add a game, LM Studio, or the app you chat with a local model in." = "Поки що жодного. Додайте гру, LM Studio або застосунок, у якому ви спілкуєтеся з локальною моделлю.";
+"Only apps you choose here count, and only while their code signature still matches: a program cannot turn this on by calling itself a game or an AI tool." = "Зважають лише на вибрані тут застосунки і лише доки їхній цифровий підпис збігається: програма не може ввімкнути режим, назвавши себе грою чи інструментом ШІ.";
+"Other programs (no longer running, so not checked)" = "Інші програми (вже не працюють, тож не перевірені)";
+"This exact build only: add it again after an update" = "Лише ця збірка: після оновлення додайте знову";
+"While one of the apps below is in front, other background jobs are slowed sooner: over %d%% of a core for %d seconds. The app itself is never slowed, so it gets more of the Mac." = "Поки один із застосунків нижче на передньому плані, інші фонові завдання сповільнюються раніше: понад %1$d%% ядра протягом %2$d с. Сам застосунок ніколи не сповільнюється, тож йому дістається більше ресурсів Mac.";

@@ -53,7 +53,7 @@ private struct GeneralTab: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Toggle(tr("Administrator actions"), isOn: $model.settings.adminActions)
-                    Text(tr("Lets Drivers and Startup offer changes that need your Mac password. macOS asks for it each time; this app never sees or keeps it."))
+                    Text(tr("Lets Drivers and Startup offer changes that need your Mac password. macOS asks for it each time; this app never sees or keeps it. Off again every time the app starts."))
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 LanguagePicker(model: model)
@@ -96,16 +96,44 @@ private struct GeneralTab: View {
 
 private struct GamesTab: View {
     @ObservedObject var model: AppModel
+    @StateObject private var problem = TextBox()       // why the last app you chose was refused
 
     var body: some View {
         Form {
             Section {
                 VStack(alignment: .leading, spacing: 2) {
                     Toggle(tr("Game & AI mode"), isOn: $model.settings.boost)
-                    Text(tr("While a game is in front or a local AI model (Ollama, LM Studio…) is working, other background jobs are slowed sooner: over %d%% of a core for %d seconds. The game or the AI itself is never slowed, so it gets more of the Mac.",
+                    Text(tr("While one of the apps below is in front, other background jobs are slowed sooner: over %d%% of a core for %d seconds. The app itself is never slowed, so it gets more of the Mac.",
                             Int(Config.boostThreshold), Config.boostSamples * 5))
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
+            }
+            Section(tr("Apps that turn it on")) {
+                if model.settings.boostApps.isEmpty {
+                    Text(tr("None yet. Add a game, LM Studio, or the app you chat with a local model in."))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(model.settings.boostApps) { app in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(app.name)
+                            Text(app.teamID.map { tr("Developer ID %@", $0) } ?? tr("This exact build only: add it again after an update"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .help(app.path)
+                        Spacer()
+                        Button { model.settings.boostApps.removeAll { $0.path == app.path } } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless).help(tr("Remove")).accessibilityLabel(tr("Remove %@", app.name))
+                    }
+                }
+                HStack {
+                    Button(tr("Choose app…"), action: choose)
+                    if !problem.text.isEmpty { Text(problem.text).font(.caption).foregroundStyle(Color.warnInk).fixedSize(horizontal: false, vertical: true) }
+                }
+                Text(tr("Only apps you choose here count, and only while their code signature still matches: a program cannot turn this on by calling itself a game or an AI tool."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Section {
                 VStack(alignment: .leading, spacing: 2) {
                     Toggle(tr("Let local AI be slowed in the background"), isOn: $model.settings.slowLocalAI)
                     Text(tr("Off: local AI is never slowed. On: it is treated like other jobs, slowed when it stays busy and is not in front. The Mac stays cooler and quieter, but answers come more slowly. This mostly affects work on the processor; work on the graphics chip changes less."))
@@ -123,6 +151,20 @@ private struct GamesTab: View {
 
     private func tip(_ icon: String, _ text: String) -> some View {
         Label { Text(text).font(.caption).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: icon).foregroundStyle(.secondary) }
+    }
+
+    /// Pick an app (or a program file); its signature is checked before it is added.
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.allowedContentTypes = [.application, .unixExecutable]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let made = TrustedApps.make(from: url)
+        guard let app = made.app else { problem.text = tr(made.refusal ?? ""); return }
+        problem.text = ""
+        model.settings.boostApps.removeAll { $0.path == app.path }
+        model.settings.boostApps.append(app)
     }
 }
 

@@ -4,9 +4,9 @@ A menu-bar app for Apple Silicon Macs. When a background job keeps one of your o
 50% of a core for one minute), it puts that process in macOS background mode, so it runs at low priority on the
 efficiency cores and your foreground work stays smooth. **It never kills anything, and every change is reversible.**
 
-**Game & AI mode** (on by default): while a game is in front or a local AI model (Ollama, LM Studio, llama.cpp…) is working,
-other background jobs are slowed sooner (over 25% of a core for 15 seconds), so the game or the model gets more of the Mac. The
-game or the AI itself is never slowed.
+**Game & AI mode**: while one of the apps you chose (a game, LM Studio, the app you chat with a local model in) is in
+front, other background jobs are slowed sooner (over 25% of a core for 15 seconds), so it gets more of the Mac. Only apps you
+picked count, matched by their code signature: no program can switch it on by calling itself a game or an AI tool.
 
 A slowed process goes back to normal when it comes to the foreground, when it calms down (under a quarter of the
 threshold for a minute), when you pick "Give everything back now", when you switch the app off, or when you quit.
@@ -17,15 +17,27 @@ Written in Swift (SwiftUI and AppKit) with no third-party code. English and Ukra
 
 1. Open the [latest release](https://github.com/Aleks108-heaven/BG-optimizer-for-Mac/releases/latest) and download
    `BG-Optimizer-<version>-arm64.dmg` (Apple Silicon Mac, macOS 13 or newer).
-2. Open the `.dmg` and drag *BG Optimizer* onto *Applications*.
-3. macOS will refuse the first launch, because the app is not notarized by Apple. Run this once in Terminal, then open
-   the app:
+2. **Check that the download really comes from this repository before anything else** (needs the GitHub CLI,
+   `brew install gh`), in the folder you downloaded it to:
+
+       gh attestation verify BG-Optimizer-<version>-arm64.dmg --repo Aleks108-heaven/BG-optimizer-for-Mac
+
+   It must end with a success message. If it fails, or you got the file from anywhere else, delete it and stop.
+3. Open the `.dmg` and drag *BG Optimizer* onto *Applications*.
+4. macOS will refuse the first launch, because the app is not notarized by Apple. Only after step 2 succeeded, run this
+   once in Terminal, then open the app:
 
        xattr -dr com.apple.quarantine "/Applications/BG Optimizer.app"
        open "/Applications/BG Optimizer.app"
 
    Or try to open it, then use System Settings > Privacy & Security > **Open Anyway**.
-4. Follow the welcome screen. The app starts switched off; *Observe only* is the safe way to begin.
+
+   What this does: macOS marks every download "quarantined" and checks it with Gatekeeper on first launch. The command
+   removes that mark **from this one app only** (`-r` covers the files inside it, nothing else), so Gatekeeper's
+   notarization check is skipped for it; the attestation in step 2 is what replaces that check. Never run it for an
+   app you have not verified, and never on a whole folder such as `/Applications` or `~/Downloads`. The safest way of
+   all is to build the app yourself (see [Install](#install)): a self-built app is never quarantined.
+5. Follow the welcome screen. The app starts switched off; *Observe only* is the safe way to begin.
 
 Details, the checksum check and building it yourself are under [Install](#install).
 
@@ -104,13 +116,17 @@ is written to the log as `LOGIN`. Command line: `BGOptimizer --login on|off|stat
 
 **Settings window**
 
-- *General*: on/off switch, launch at login, **Observe only** (the log shows what would be slowed; nothing is
+- *General*: on/off switch, launch at login, **Administrator actions** (off again at every start: it is never saved, so
+  another program cannot switch it on by editing the preferences), **Observe only** (the log shows what would be slowed; nothing is
   changed, and anything already slowed is given back), how busy (20-95% of one core) and for how long (30 s to 5 min)
   before a job is slowed, and what is slowed right now. Changes apply immediately.
-- *Games and local AI*: **Game & AI mode** (on by default): while a game is in front (the app declares the App Store games
-  category, or Steam installed it) or a local AI host is busy (over 20% of a core), every other background job is judged by the
-  stricter rule *over 25% of a core for 15 seconds* (or yours, if it is already stricter), and for 30 seconds after, so it does
-  not flicker between the words of an answer. The panel and the Processes tab say when it is on and why; the log says `BOOST`.
+- *Games and local AI*: **Game & AI mode** (the switch is on by default, but it does nothing until you add apps): while one of
+  **the apps you chose** with *Choose app…* is in front, every other background job is judged by the stricter rule *over 25%
+  of a core for 15 seconds* (or yours, if it is already stricter), and for 20 seconds after. An app is added only if its code
+  signature checks out, and it counts only while its running code still matches: signed by the same developer (Team ID), or,
+  for a program without a developer ID, exactly the same build (add it again after an update). A look-alike with the same
+  name, or the app with its files changed, does not count. Nothing a program says about itself (its name, its App Store
+  category) turns the mode on. The panel and the Processes tab say when it is on and why; the log says `BOOST`.
   **Let local AI be slowed in the background** (off by default): local AI hosts are then treated like any other job, slowed
   when they stay busy and are not in front. Cooler and quieter, slower answers; it mostly changes work on the processor, much
   less work on the graphics chip. A few tips on what actually lowers the load of a local model (its size, unloading it, Low
@@ -181,7 +197,10 @@ is written to the log as `LOGIN`. Command line: `BGOptimizer --login on|off|stat
   when BG Optimizer was on), and what kept the Mac from going to sleep by itself (from macOS's own assertion lines, for
   example *Sound playing (coreaudiod) 1 h 12 min* or *Contacts sync (AddressBookSourceSync) 30 min*). Asleep: how often it
   woke by itself and why (scheduled tasks, maintenance, network or Bluetooth), how long those moments added up to, and for
-  which part of macOS (for example *Network discovery (mDNSResponder) ×257*). There is no chart any more: the sessions say
+  which part of macOS (for example *Network discovery (mDNSResponder) ×257*). A name from the power log is shown only if it can be checked now:
+  that process is still running, it is the same one, and it is yours or part of macOS. Any other name (the log covers every
+  account on this Mac, and a program names itself) is counted as *Other programs (no longer running, so not checked)*. There
+  is no chart any more: the sessions say
   the same thing more precisely. Only sessions on battery from start to end are measured (plugged-in
   time is shown but not counted), and a session shorter than 5 minutes is left out. The battery reports whole percent, so a
   change of 1 or 2 points is marked "~" (rough). It is read when the tab is opened or **Refresh** is pressed (about 2 seconds).
@@ -229,8 +248,10 @@ Activity window stops refreshing while it is minimized, covered or closed, and c
 
 - Software priority only. It cannot damage the hardware; heat and power stay under the chip's own control.
 - Only the user's own processes. Root and other users' processes are unreadable and never touched.
-- Game & AI mode never loosens your rule and never slows the game or AI that turned it on; it only judges the other
-  background jobs sooner.
+- Game & AI mode never loosens your rule and never slows the app that turned it on; it only judges the other background
+  jobs sooner, and only an app you chose, with a matching code signature, in front, can turn it on.
+- The test hooks `BGOPT_LOG_DIR` and `BGOPT_STATE_DIR` work only in the test copies (another bundle identifier); the real
+  app ignores them.
 - Never touched, no override: the frontmost app and everything inside it, Finder/Dock/WindowServer and other system
   parts, anything under /System or /usr (except Spotlight and Photos analysis workers), security tools, local AI hosts
   (Ollama, LM Studio, llama.cpp, ...; unless you switch on "Let local AI be slowed in the background"), the app itself, and
@@ -290,7 +311,7 @@ Design notes and the reasoning behind decisions are in `DESIGN.md`. The QA notes
 ## Status and limits
 
 Tested on an M1 MacBook (16 GB) running macOS 27 with CPU-burner scripts, harmless sleeper processes and the real
-system. Verified there (the 477 automated checks plus manual checks):
+system. Verified there (the 502 automated checks plus manual checks):
 
 - slowing (scheduler priority 31 to 4), release on calm-down, on quit and on SIGTERM, recovery after `kill -9`,
   single instance, protection lists including user-added names;

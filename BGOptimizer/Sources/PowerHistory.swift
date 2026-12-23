@@ -27,6 +27,7 @@ struct PowerEvent: Equatable {
 
 /// A process that kept the Mac from going to sleep by itself (a "prevent idle sleep" assertion), and from when to when.
 struct PowerHold: Equatable {
+    var pid: Int32 = 0
     var process: String
     var start: Date
     var end: Date
@@ -36,6 +37,7 @@ struct PowerHold: Equatable {
 struct PowerActivity: Equatable {
     var date: Date
     var process: String
+    var pid: Int32 = 0
 }
 
 /// Everything read from the power log in one pass.
@@ -141,7 +143,7 @@ enum PowerLogParser {
     static func parseLog(_ text: String, now: Date? = nil) -> PowerLog {
         var found: [(Int, PowerEvent)] = []
         var log = PowerLog()
-        var open: [String: (process: String, since: Date)] = [:]       // keep-awake assertions not released yet, by id
+        var open: [String: (process: String, since: Date, pid: Int32)] = [:]   // keep-awake assertions not released yet, by id
         for (n, slice) in text.utf8.split(separator: 10, omittingEmptySubsequences: true).enumerated() {
             guard slice.count > 28 else { continue }
             let first = slice[slice.index(slice.startIndex, offsetBy: 26)]
@@ -149,11 +151,11 @@ enum PowerLogParser {
                 guard log.activity.count < 200_000, let a = parseAssertion(String(decoding: slice, as: UTF8.self)) else { continue }
                 let keep = keepAwakeTypes.contains(a.type) && a.process != "powerd"     // macOS's own power manager: not something you run
                 if a.verb == "Created" {
-                    if a.process != "powerd" { log.activity.append(PowerActivity(date: a.date, process: a.process)) }
-                    if keep && open.count < 1000 { open[a.id] = (a.process, a.date) }
+                    if a.process != "powerd" { log.activity.append(PowerActivity(date: a.date, process: a.process, pid: a.pid)) }
+                    if keep && open.count < 1000 { open[a.id] = (a.process, a.date, a.pid) }
                 } else if keep {
                     open[a.id] = nil
-                    if let held = a.held, held > 0 { log.holds.append(PowerHold(process: a.process, start: a.date.addingTimeInterval(-held), end: a.date)) }
+                    if let held = a.held, held > 0 { log.holds.append(PowerHold(pid: a.pid, process: a.process, start: a.date.addingTimeInterval(-held), end: a.date)) }
                 }
                 continue
             }
@@ -162,7 +164,7 @@ enum PowerLogParser {
         }
         if let now = now {
             for o in open.values where o.since <= now && now.timeIntervalSince(o.since) < 12 * 3600 {
-                log.holds.append(PowerHold(process: o.process, start: o.since, end: now))
+                log.holds.append(PowerHold(pid: o.pid, process: o.process, start: o.since, end: now))
             }
         }
         found.sort { $0.1.date != $1.1.date ? $0.1.date < $1.1.date : $0.0 < $1.0 }   // by time; same second keeps the log's own order
@@ -208,6 +210,7 @@ enum PowerLogParser {
     /// One "Assertions" line: which process created or released what.
     struct AssertionLine: Equatable {
         var date: Date
+        var pid: Int32 = 0
         var verb: String           // Created, Released or TimedOut
         var process: String
         var type: String           // PreventUserIdleSystemSleep, MaintenanceWake, ...
@@ -238,7 +241,7 @@ enum PowerLogParser {
         let id = String(after[idRange.upperBound...].prefix { !$0.isWhitespace })
         guard !id.isEmpty else { return nil }
         let lastToken = after[..<idRange.lowerBound].split(whereSeparator: { $0 == " " || $0 == "\t" }).last.map(String.init) ?? ""
-        return AssertionLine(date: date, verb: verb, process: process, type: type, held: verb == "Created" ? nil : duration(lastToken), id: id)
+        return AssertionLine(date: date, pid: Int32(digits) ?? 0, verb: verb, process: process, type: type, held: verb == "Created" ? nil : duration(lastToken), id: id)
     }
 
     /// "00:30:55" -> 1855 seconds. Hours may be more than 24; anything else is refused.
@@ -425,6 +428,34 @@ enum PowerAnalysis {
                             logRead: logRead, from: events.first?.date, to: events.last?.date)
     }
 
+    /// Stands for every name that could not be checked (see `verifyNames`). Real names never contain a control character (they are cleaned).
+    static let unverified = "\u{1}unverified"
+
+    /// What can be learned about a running process now.
+    struct ProcessFacts { var uid: UInt32; var start: UInt64; var path: String }
+
+    /// Names in the power log are written by the programs themselves, and the log covers every account on this Mac, so a program of
+    /// another account could call itself "coreaudiod". A name is kept only if it can be checked now: that process is still running,
+    /// started before the line was written (so it is the same one, not a new process with a reused number), its program file has that
+    /// name, and it is yours, macOS's (a file under /System, /usr, ...) or root's (which no other ordinary account can start). Every
+    /// other name becomes `unverified` and is shown as "Other programs".
+    static func verifyNames(_ log: PowerLog, me: UInt32, facts: (Int32) -> ProcessFacts?) -> PowerLog {
+        var cache: [Int32: ProcessFacts?] = [:]
+        func ok(_ name: String, _ pid: Int32, _ date: Date) -> Bool {
+            guard pid > 0 else { return false }
+            if cache[pid] == nil { cache[pid] = .some(facts(pid)) }
+            guard let f = cache[pid] ?? nil, Double(f.start) <= date.timeIntervalSince1970 + 1 else { return false }
+            let exe = (f.path as NSString).lastPathComponent
+            guard !exe.isEmpty, exe == name || (name.count >= 15 && exe.hasPrefix(name)) else { return false }
+            let macOS = ["/System/", "/usr/", "/sbin/", "/bin/", "/Library/Apple/"].contains { f.path.hasPrefix($0) }
+            return f.uid == me || f.uid == 0 || macOS
+        }
+        var out = log
+        out.holds = log.holds.map { var h = $0; if !ok(h.process, h.pid, h.start) { h.process = unverified }; return h }
+        out.activity = log.activity.map { var a = $0; if !ok(a.process, a.pid, a.date) { a.process = unverified }; return a }
+        return out
+    }
+
     /// A plain name for a macOS background process that often shows up in the power log; nil for any other (shown as it is).
     static func knownProcess(_ name: String) -> String? {
         switch name {
@@ -466,7 +497,10 @@ enum PowerHistoryReader {
     static func read(now: Date = Date()) -> PowerHistory {
         let r = ToolRunner.run("/usr/bin/pmset", ["-g", "log"], timeout: 30)
         let current = currentCharge().map { (date: now, percent: $0.percent, onAC: $0.onAC) }
-        let log = PowerLogParser.parseLog(r.output, now: now)
+        let log = PowerAnalysis.verifyNames(PowerLogParser.parseLog(r.output, now: now), me: getuid()) { pid in
+            guard let s = ProcTable.sample(pid, wantCPU: false) else { return nil }
+            return PowerAnalysis.ProcessFacts(uid: s.uid, start: s.start, path: ProcTable.path(pid))
+        }
         let usage = UsageLog.load(since: log.events.first?.date ?? now.addingTimeInterval(-Double(UsageLog.keepDays) * 86_400))
         return PowerAnalysis.history(events: log.events, now: current, logRead: !r.timedOut && r.status == 0 && !r.output.isEmpty,
                                      holds: log.holds, activity: log.activity, usage: usage)

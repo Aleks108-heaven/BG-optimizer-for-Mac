@@ -621,8 +621,8 @@ func snapshotPanel(prefix: String) -> Never {
         ("calm-light", AppModel(previewEnabled: true), .aqua),
         ("off-light", AppModel(previewEnabled: false), .aqua),
         ("observe-light", AppModel(previewEnabled: true, observeOnly: true), .aqua),
-        ("boost-light", { let m = AppModel(previewEnabled: true, slowed: jobs); m.boost = Boost(kind: .game, name: "Baldur's Gate 3"); return m }(), .aqua),
-        ("boost-dark", { let m = AppModel(previewEnabled: true); m.boost = Boost(kind: .ai, name: "LM Studio"); return m }(), .darkAqua),
+        ("boost-light", { let m = AppModel(previewEnabled: true, slowed: jobs); m.boost = Boost(name: "Baldur's Gate 3"); return m }(), .aqua),
+        ("boost-dark", { let m = AppModel(previewEnabled: true); m.boost = Boost(name: "LM Studio"); return m }(), .darkAqua),
     ]
     for (name, model, appearance) in cases {
         let host = NSHostingView(rootView: PanelView(model: model, actions: noop))
@@ -796,7 +796,8 @@ func snapshotActivityAndWelcome(prefix: String) -> Never {
     for i in week.indices where week[i].kind == .wake { week[i].cause = "smc.sysState.Wake(0x70070000) lid SMC.OutboxNotEmpty/HID Activity" }
     let day5 = weekStart.addingTimeInterval(5 * 86_400)
     let holds = [PowerHold(process: "coreaudiod", start: day5.addingTimeInterval(14 * 3600), end: day5.addingTimeInterval(15.2 * 3600)),
-                 PowerHold(process: "AddressBookSourceSync", start: day5.addingTimeInterval(16 * 3600), end: day5.addingTimeInterval(16.5 * 3600))]
+                 PowerHold(process: "AddressBookSourceSync", start: day5.addingTimeInterval(16 * 3600), end: day5.addingTimeInterval(16.5 * 3600)),
+                 PowerHold(process: PowerAnalysis.unverified, start: day5.addingTimeInterval(17 * 3600), end: day5.addingTimeInterval(17.2 * 3600))]
     let acts = (0..<60).map { PowerActivity(date: day5.addingTimeInterval(18.3 * 3600 + Double($0) * 600), process: ["mDNSResponder", "mDNSResponder", "cloudd", "apsd"][$0 % 4]) }
         + (0..<60).map { PowerActivity(date: weekStart.addingTimeInterval(4 * 86_400 + 18.3 * 3600 + Double($0) * 600), process: "mDNSResponder") }
     let usage = stride(from: 13.5, to: 18, by: 1.0 / 6).map { h -> UsageBucket in
@@ -808,7 +809,7 @@ func snapshotActivityAndWelcome(prefix: String) -> Never {
         .prefix(2).map { $0.start.timeIntervalSince1970 })
     render(ActivityView(model: ActivityModel(rows: rows, system: status, engineOn: true, tab: .battery, power: powerHistory, openSessions: openTwo), actions: noActions), size: size, appearance: .aqua, to: "\(prefix)-activity-battery.png")
     render(ActivityView(model: ActivityModel(rows: rows, system: status, engineOn: true, tab: .battery, power: powerHistory, openSessions: openTwo), actions: noActions), size: size, appearance: .darkAqua, to: "\(prefix)-activity-battery-dark.png")
-    render(ActivityView(model: ActivityModel(rows: rows, system: status, engineOn: true, boost: Boost(kind: .ai, name: "Ollama")), actions: noActions), size: size, appearance: .aqua, to: "\(prefix)-activity-boost.png")
+    render(ActivityView(model: ActivityModel(rows: rows, system: status, engineOn: true, boost: Boost(name: "LM Studio")), actions: noActions), size: size, appearance: .aqua, to: "\(prefix)-activity-boost.png")
     render(ActivityView(model: ActivityModel(rows: rows, system: status, engineOn: true, tab: .battery, power: PowerHistory(logRead: false)), actions: noActions), size: size, appearance: .aqua, to: "\(prefix)-activity-battery-unavailable.png")
     render(ActivityView(model: ActivityModel(rows: rows, system: status, engineOn: true, tab: .battery, power: PowerHistoryReader.read()), actions: noActions), size: size, appearance: .aqua, to: "\(prefix)-activity-battery-real.png")   // this Mac's own power log
     let small = NSSize(width: 600, height: 440)      // about the smallest size the window can be made: the table must still have room

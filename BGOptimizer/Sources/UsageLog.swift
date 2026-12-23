@@ -21,9 +21,9 @@ final class UsageLog {
     private static let maxCPUNames = 8      // per slice: the busiest few say enough, and keep the file small
     private static let maxFrontNames = 4
 
-    /// The state folder; tests can point it elsewhere with BGOPT_STATE_DIR so they never touch the real file.
+    /// The state folder; tests (never the real app) can point it elsewhere with BGOPT_STATE_DIR so they never touch the real file.
     static var fileURL: URL {
-        let dir = ProcessInfo.processInfo.environment["BGOPT_STATE_DIR"].map { URL(fileURLWithPath: $0) }
+        let dir = testFolderOverride("BGOPT_STATE_DIR").map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/BGOptimizer")
         return dir.appendingPathComponent("usage.jsonl")
     }
