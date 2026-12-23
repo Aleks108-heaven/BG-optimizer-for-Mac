@@ -18,6 +18,8 @@ let startOf = { (p: Int32) in ProcTable.sample(p, wantCPU: false)!.start }
 let normalSleeper = pri(sleeper), normalChrome = pri(chrome)
 print("starting priorities: sleeper \(normalSleeper), browser-like \(normalChrome); background mode is expected to read 4")
 var cfg = Config(); cfg.interval = 1; cfg.sustain = 3; cfg.threshold = 90
+// The battery rule and the drain warning would make this engine act on the Mac's real jobs sooner while the test runs; keep them out.
+cfg.stricterOnBattery = false; cfg.drainAlerts = false; cfg.recordUsage = false
 let engine = Engine(cfg, ActionLog(echo: false))
 var rows: [Int32: ActivityRow] = [:]
 var notices: [(String, Bool)] = []
@@ -72,7 +74,16 @@ at(16.2){ check(priIs(sleeper, normalSleeper) && priIs(chrome, normalChrome), "p
           check(rows[sleeper]?.userEntry == "bgsleeper" && isLocked(rows[sleeper]), "row says it is on your list and is locked") }
 at(16.3){ print("[I] try to slow a protected app"); beginStep(); engine.slowManually(pid: sleeper, start: startOf(sleeper), confirmedInteractive: true) }
 at(17.2){ check(newNotice()?.1 == true, "refusal banner"); check(pri(sleeper) == normalSleeper, "refused") }
-at(17.5){ engine.shutdownSync()
+at(17.6){ print("[J] put the app on the always-slow-in-the-background list (it is idle, not busy)")
+          var listed = cfg; listed.backgroundApps = ["bgsleeper"]; engine.update(listed, protectedApps: []) }
+at(19.6){ check(priIs(sleeper, "4") && priIs(chrome, "4"), "both processes of the listed app are slowed although they use no CPU")
+          waitUntil { rows[sleeper]?.stickyEntry == "bgsleeper" && rows[sleeper]?.status == .slowed }
+          check(rows[sleeper]?.stickyEntry == "bgsleeper" && rows[sleeper]?.detail == tr("Slowed while in the background (your list)"), "the row says why, and offers to take it off the list") }
+at(24)  { print("[K] 4 s later (an automatic slow-down would have been released after 3 s of quiet)")
+          check(pri(sleeper) == "4" && pri(chrome) == "4", "kept slowed while in the background") }
+at(24.1){ print("[L] take it off the list"); engine.update(cfg, protectedApps: []) }
+at(25.5){ check(priIs(sleeper, normalSleeper) && priIs(chrome, normalChrome), "taking it off the list gives both back at once") }
+at(25.7){ engine.shutdownSync()
           check(pri(sleeper) == normalSleeper && pri(chrome) == normalChrome, "everything is back to normal after quitting")
           print(failures == 0 ? "MANUAL CONTROL: ALL PASSED" : "MANUAL CONTROL: \(failures) FAILED"); exit(failures == 0 ? 0 : 1) }
 let t0 = Date()

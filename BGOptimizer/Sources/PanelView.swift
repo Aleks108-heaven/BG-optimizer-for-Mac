@@ -7,6 +7,9 @@ struct PanelActions {
     var openSettings: () -> Void
     var openActivity: () -> Void
     var quit: () -> Void
+    var openBatterySettings: () -> Void = {}   // System Settings > Battery (Low Power Mode is switched on there, by you)
+    var showEnergy: () -> Void = {}            // the Processes tab, sorted by energy
+    var dismissDrain: () -> Void = {}
 }
 
 /// Pressed-state highlight for the footer rows (no hover, which would need view state).
@@ -41,6 +44,7 @@ struct PanelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
+            if let d = model.drainAlert, Date().timeIntervalSince(d.date) < 30 * 60 { drainNote(d) }
             if let b = model.boost, model.enabled { boostNote(b) }
             content
             Divider().padding(.top, 14).padding(.bottom, 6)
@@ -79,6 +83,32 @@ struct PanelView: View {
         } else {
             slowedList
         }
+    }
+
+    /// The battery is going down fast: how fast, what used the most energy, and what you can do about it.
+    private func drainNote(_ d: DrainAlert) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "battery.25").accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(tr("Battery going down fast")).font(.caption.bold())
+                    Text(tr("About %d%% an hour.", Int(d.perHour.rounded())) + (d.topApps.isEmpty ? "" : " " + tr("Most energy: %@.", d.topApps.joined(separator: ", "))))
+                        .font(.caption).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Button { actions.dismissDrain() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless).help(tr("Hide")).accessibilityLabel(tr("Hide"))
+            }
+            HStack(spacing: 12) {
+                Button(tr("What uses energy"), action: actions.showEnergy).buttonStyle(.link)
+                Button(tr("Low Power Mode…"), action: actions.openBatterySettings).buttonStyle(.link)
+            }
+            .font(.caption)
+        }
+        .foregroundStyle(Color.warnInk)
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.warnBg))
+        .padding(.top, 12)
     }
 
     /// Game & AI mode is on: one line, with what it changes in the tooltip.

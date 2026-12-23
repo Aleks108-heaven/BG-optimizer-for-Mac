@@ -72,6 +72,20 @@ private struct GeneralTab: View {
                     Text(trPlural("minutes", 5)).tag(300)
                 }
             }
+            Section(tr("On battery")) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(tr("Slow jobs sooner on battery"), isOn: $model.settings.stricterOnBattery)
+                    Text(tr("Off the charger, a job is slowed when it uses more than %d%% of a core for %d seconds (or your own setting, if it is stricter). On the charger, your setting applies.",
+                            Int(Config.batteryThreshold), Config.batterySamples * 5))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(tr("Warn when the battery goes down fast"), isOn: $model.settings.drainAlerts)
+                    Text(tr("When it loses %d%% an hour or more for %d minutes, the panel (and a notification, if you allow them) says so and names what used the most energy. At most every %d minutes.",
+                            Int(DrainWatch().perHour), Int(DrainWatch().minutes), Int(DrainWatch().quietMinutes)))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
             Section(tr("History")) {
                 VStack(alignment: .leading, spacing: 2) {
                     Toggle(tr("Remember which apps were busy"), isOn: $model.settings.recordUsage)
@@ -196,6 +210,23 @@ private struct ProtectedTab: View {
                 Button(tr("Add"), action: add).disabled(draft.text.trimmingCharacters(in: .whitespaces).isEmpty)
                 Button(tr("Choose app…"), action: choose)
             }
+            Text(tr("Always slowed in the background")).font(.headline).padding(.top, 6)
+            Text(tr("Slowed as soon as you leave them, busy or not, and back to full speed when you bring them to the front. Never while they play sound or are in a call. Add one with the … button on the Processes tab."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            List {
+                if model.settings.backgroundApps.isEmpty {
+                    Text(tr("None yet.")).foregroundStyle(.secondary)
+                }
+                ForEach(model.settings.backgroundApps, id: \.self) { name in
+                    HStack {
+                        Text(name)
+                        Spacer()
+                        Button { model.settings.backgroundApps.removeAll { $0 == name } } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless).help(tr("Remove")).accessibilityLabel(tr("Remove %@", name))
+                    }
+                }
+            }
+            .frame(maxHeight: 120)
         }
         .padding()
     }

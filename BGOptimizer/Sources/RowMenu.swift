@@ -7,6 +7,10 @@ enum RowMenuAction {
     case askToSlow       // show the warning first
     case protect(String)
     case unprotect(String)
+    case alwaysSlow(String)       // add the app to "always slow in the background"
+    case stopAlwaysSlow(String)   // take it off that list
+    case quit(String)             // ask to quit the app (its .app folder); a confirmation comes first
+    case showStartup(String)      // open the Startup tab filtered to this app, to switch off its start at login
     case none
 }
 
@@ -38,5 +42,18 @@ func rowMenuEntries(_ row: ActivityRow) -> [RowMenuEntry] {
         out.append(.separator)
         out.append(.item(title: tr("Never slow “%@”", row.protectName), enabled: true, action: .protect(row.protectName)))
     }
+    // What uses the battery: keep it slow while you are not using it, quit it, or stop it from starting by itself.
+    var energy: [RowMenuEntry] = []
+    if let entry = row.stickyEntry {
+        energy.append(.item(title: tr("Stop always slowing “%@” in the background", entry), enabled: true, action: .stopAlwaysSlow(entry)))
+    } else if let name = row.stickyName {
+        energy.append(.item(title: tr("Always slow “%@” in the background", name), enabled: true, action: .alwaysSlow(name)))
+    }
+    if let bundle = row.quitBundle {
+        let app = ((bundle as NSString).lastPathComponent as NSString).deletingPathExtension
+        energy.append(.item(title: tr("Quit “%@”…", app), enabled: true, action: .quit(bundle)))
+        energy.append(.item(title: tr("Does “%@” start by itself?", app), enabled: true, action: .showStartup(app)))
+    }
+    if !energy.isEmpty { out.append(.separator); out += energy }
     return out
 }

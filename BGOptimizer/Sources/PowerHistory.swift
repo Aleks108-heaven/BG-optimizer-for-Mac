@@ -77,6 +77,7 @@ struct PowerSession: Identifiable, Equatable {
     var keptAwake: [NamedAmount] = []     // awake only: which processes kept it from sleeping by itself, for how many seconds
     var busiest: [NamedAmount] = []       // awake only: CPU seconds per app (from this app's own usage record)
     var inFront: [NamedAmount] = []       // awake only: seconds in front per app (from this app's own usage record)
+    var drained: [NamedAmount] = []       // awake only: joules per app (from this app's own usage record; mostly processor work)
 
     /// A session shorter than this says nothing: the battery only shows whole percent.
     static let minHours = 5.0 / 60
@@ -113,6 +114,7 @@ struct DrainSummary: Equatable {
 struct PowerHistory: Equatable {
     var sessions: [PowerSession] = []   // oldest first
     var usageRecorded = false           // this app has a usage record for at least part of the time shown
+    var batteryWh: Double?              // what a full battery holds today, to show energy as a share of it
     var awake: DrainSummary?
     var asleep: DrainSummary?
     var logRead = false                 // macOS answered (even if the log holds no sleep or wake)
@@ -394,14 +396,16 @@ enum PowerAnalysis {
                     if secs >= 120 { kept[process] = secs }
                 }
                 s.keptAwake = top(kept, 4)
-                var cpu: [String: Double] = [:], front: [String: Double] = [:]
+                var cpu: [String: Double] = [:], front: [String: Double] = [:], joules: [String: Double] = [:]
                 for b in usage {
                     let from = Date(timeIntervalSince1970: Double(b.t)), to = from.addingTimeInterval(slice)
                     let share = max(0, min(to, s.end).timeIntervalSince(max(from, s.start))) / slice    // the part of the slice inside the session
                     guard share > 0 else { continue }
                     for (k, v) in b.c { cpu[k, default: 0] += Double(v) * share }
                     for (k, v) in b.f { front[k, default: 0] += Double(v) * share }
+                    for (k, v) in b.e { joules[k, default: 0] += Double(v) * share }
                 }
+                s.drained = top(joules.filter { $0.value >= 36 }, 4)          // 36 J = 0.01 Wh: less is not worth a line
                 s.busiest = top(cpu.filter { $0.value >= 30 }, 4)
                 s.inFront = top(front.filter { $0.value >= 60 }, 3)
             } else {
@@ -482,16 +486,7 @@ enum PowerAnalysis {
 
 enum PowerHistoryReader {
     /// The battery now (percentage and whether on AC), from the public power API; nil on a Mac without a battery.
-    static func currentCharge() -> (percent: Int, onAC: Bool)? {
-        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else { return nil }
-        for source in list {
-            guard let d = IOPSGetPowerSourceDescription(blob, source)?.takeUnretainedValue() as? [String: Any],
-                  d[kIOPSTypeKey] as? String == kIOPSInternalBatteryType, let pct = d[kIOPSCurrentCapacityKey] as? Int else { continue }
-            return (pct, d[kIOPSPowerSourceStateKey] as? String == kIOPSACPowerValue)
-        }
-        return nil
-    }
+    static func currentCharge() -> (percent: Int, onAC: Bool)? { BatteryNow.read() }
 
     /// Runs `pmset -g log` (about 2 seconds and 6 MB for a week), so call it from a background queue.
     static func read(now: Date = Date()) -> PowerHistory {
@@ -502,7 +497,9 @@ enum PowerHistoryReader {
             return PowerAnalysis.ProcessFacts(uid: s.uid, start: s.start, path: ProcTable.path(pid))
         }
         let usage = UsageLog.load(since: log.events.first?.date ?? now.addingTimeInterval(-Double(UsageLog.keepDays) * 86_400))
-        return PowerAnalysis.history(events: log.events, now: current, logRead: !r.timedOut && r.status == 0 && !r.output.isEmpty,
-                                     holds: log.holds, activity: log.activity, usage: usage)
+        var h = PowerAnalysis.history(events: log.events, now: current, logRead: !r.timedOut && r.status == 0 && !r.output.isEmpty,
+                                      holds: log.holds, activity: log.activity, usage: usage)
+        h.batteryWh = BatteryNow.fullWattHours()
+        return h
     }
 }
