@@ -3,9 +3,12 @@ import Foundation
 /// Programs that start when you log in or when the Mac boots: what they are, and whether you may switch them here.
 ///
 /// What a normal app may change on macOS, and nothing more:
-///  - agents in YOUR OWN ~/Library/LaunchAgents: `launchctl disable|enable gui/<uid>/<label>` (no password, survives restarts, reversible)
-///  - everything else (system-wide agents and daemons, login-item apps) needs an administrator or System Settings: shown, not changed.
-/// Switching an item off means "do not start it at the next login". It never stops or deletes anything that is running now.
+///  - agents that run in YOUR session: those in your own ~/Library/LaunchAgents and, since 1.8.0, the system-wide ones in
+///    /Library/LaunchAgents (CCleaner, updaters, ...). `launchctl disable|enable gui/<uid>/<label>` changes them for you only: no
+///    password, survives restarts, reversible. The system-wide file itself is never touched (only root can).
+///  - daemons (/Library/LaunchDaemons, run as root) and login-item apps need an administrator or System Settings: shown, not changed.
+/// Switching an item off means "do not start it at the next login". It stops what is running only if you also ask for that (an
+/// agent that restarts itself when quit, KeepAlive, can only be stopped that way: `launchctl bootout gui/<uid>/<label>`).
 
 enum StartupKind { case userAgent, systemAgent, systemDaemon, loginItem }
 
@@ -25,6 +28,7 @@ struct StartupItem: Identifiable {
     let running: Bool?               // is a process of it running now? nil = cannot tell
     let control: StartupControl
     let plistPath: String?
+    var restartsItself = false       // KeepAlive: macOS starts it again whenever it is quit
     var id: String { "\(kind)-\(label)" }
 
     var kindRank: Int {
@@ -121,10 +125,12 @@ struct AgentPlist {
     let program: String?
     let startsWhen: String
     let plistDisabled: Bool
+    var keepAlive = false            // macOS starts it again whenever it ends
 }
 
 enum StartupReader {
     static let userAgentsDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents").path
+    static let systemAgentsDir = "/Library/LaunchAgents"
 
     /// When does it start? From the keys in the plist.
     static func startsWhen(_ d: [String: Any]) -> String {
@@ -149,7 +155,9 @@ enum StartupReader {
                   let d = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
                   let label = d["Label"] as? String else { continue }
             let program = (d["Program"] as? String) ?? (d["ProgramArguments"] as? [String])?.first
-            out.append(AgentPlist(label: label, path: path, program: program, startsWhen: startsWhen(d), plistDisabled: (d["Disabled"] as? Bool) == true))
+            let keep = (d["KeepAlive"] as? Bool) ?? (d["KeepAlive"] is [String: Any])
+            out.append(AgentPlist(label: label, path: path, program: program, startsWhen: startsWhen(d), plistDisabled: (d["Disabled"] as? Bool) == true,
+                                  keepAlive: keep))
         }
         return out
     }
@@ -181,17 +189,18 @@ enum StartupReader {
                 let name = plainText(displayName(btmName: rec?.name, program: a.program, label: a.label))
                 let disabledByLaunchd = (kind == .systemDaemon ? disabledSystem : disabledUser)[a.label] == true
                 let allowed = rec?.allowed
-                let enabled: Bool? = kind == .userAgent ? !(disabledByLaunchd || a.plistDisabled || allowed == false)
-                                                         : (allowed.map { $0 && !disabledByLaunchd })
+                let enabled: Bool? = kind == .systemDaemon ? (allowed.map { $0 && !disabledByLaunchd })
+                                                           : !(disabledByLaunchd || a.plistDisabled || allowed == false)
                 let control: StartupControl
-                if a.label == ownID { control = .locked(trkey("This app: use Launch at login in Settings")) }
+                if !StartupControlAction.isPlainLabel(a.label) { control = .locked(trkey("Its label has unusual characters, so it is not changed here")) }
+                else if a.label == ownID { control = .locked(trkey("This app: use Launch at login in Settings")) }
                 else if isSecurityTool(a.label + " " + (a.program ?? "") + " " + name) { control = .locked(trkey("Security tool")) }
-                else if kind == .userAgent && allowed == false { control = .settingsOnly(trkey("Switched off in System Settings: turn it back on there")) }
-                else if kind == .userAgent { control = .toggle }
+                else if kind != .systemDaemon && allowed == false { control = .settingsOnly(trkey("Switched off in System Settings: turn it back on there")) }
+                else if kind != .systemDaemon { control = .toggle }            // agents run in your session: yours to switch, for you only
                 else { control = .settingsOnly(trkey("Needs an administrator: use System Settings")) }
-                let isRunning: Bool? = kind == .userAgent ? (running[a.label].map { $0 != nil } ?? false) : nil
+                let isRunning: Bool? = kind != .systemDaemon ? (running[a.label].map { $0 != nil } ?? false) : nil
                 items.append(StartupItem(label: a.label, name: name, developer: rec?.developer, kind: kind, startsWhen: a.startsWhen,
-                                         enabled: enabled, running: isRunning, control: control, plistPath: a.path))
+                                         enabled: enabled, running: isRunning, control: control, plistPath: a.path, restartsItself: a.keepAlive))
                 seen.insert(a.label)
             }
         }
@@ -220,22 +229,34 @@ enum StartupReader {
     }
 }
 
-// MARK: - changing (only your own agents; every check is made again here)
+// MARK: - changing (agents in your session only, for you only; every check is made again here)
 
 enum StartupControlAction {
-    /// Switch an agent in your own Library on or off for the next login. Throws without changing anything if any rule is not met.
-    static func setEnabled(label: String, plistPath: String, enable: Bool,
-                           agentsDir: String = StartupReader.userAgentsDir, uid: uid_t = getuid()) throws {
+    /// A label we are willing to act on: letters, digits and . _ @ + - only (no spaces, no invisible or direction-changing characters).
+    static func isPlainLabel(_ label: String) -> Bool {
+        label.range(of: #"\A[A-Za-z0-9._@+-]{1,200}\z"#, options: .regularExpression) != nil
+    }
+
+    /// Switch an agent of your session on or off for the next login, and, if `stopNow`, stop it now too (the only way to stop one
+    /// that restarts itself). Throws without changing anything if any rule is not met.
+    static func setEnabled(label: String, plistPath: String, enable: Bool, stopNow: Bool = false,
+                           agentsDir: String = StartupReader.userAgentsDir, systemAgentsDir: String = StartupReader.systemAgentsDir,
+                           uid: uid_t = getuid()) throws {
         // 1. the label is plain text
-        guard label.range(of: #"\A[A-Za-z0-9._@+-]{1,200}\z"#, options: .regularExpression) != nil else { throw StartupError.notAllowed(trkey("That item cannot be changed here.")) }
+        guard isPlainLabel(label) else { throw StartupError.notAllowed(trkey("That item cannot be changed here.")) }
         // 2. never macOS itself, security tools, or this app
         if label.hasPrefix("com.apple.") || StartupReader.isSecurityTool(label) || label == (Bundle.main.bundleIdentifier ?? "com.alexxxela.bgoptimizer") {
             throw StartupError.notAllowed(trkey("That item cannot be changed here."))
         }
-        // 3. the plist is a real file inside YOUR LaunchAgents folder (symbolic links are resolved first), and names this label
+        // 3. the plist is a real file inside YOUR LaunchAgents folder (symbolic links are resolved first), or an entry directly inside
+        //    the system-wide LaunchAgents folder (only root can put one there; it may be a link into its app, as CCleaner's are);
+        //    either way it names this label. Never a daemon (those run as root).
         let dir = URL(fileURLWithPath: agentsDir).resolvingSymlinksInPath().path
         let file = URL(fileURLWithPath: plistPath).resolvingSymlinksInPath().path
-        guard file.hasPrefix(dir + "/"),
+        let entryParent = URL(fileURLWithPath: plistPath).deletingLastPathComponent().standardizedFileURL.path
+        let inYours = file.hasPrefix(dir + "/")
+        let inSystemAgents = !plistPath.contains("/../") && entryParent == URL(fileURLWithPath: systemAgentsDir).standardizedFileURL.path
+        guard inYours || inSystemAgents,
               let data = FileManager.default.contents(atPath: file),
               let d = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
               d["Label"] as? String == label else { throw StartupError.notAllowed(trkey("That item cannot be changed here.")) }
@@ -249,6 +270,8 @@ enum StartupControlAction {
         // 5. read it back
         let state = StartupParsers.parsePrintDisabled(StartupReaderShell.run("/bin/launchctl", ["print-disabled", "gui/\(uid)"]))[label]
         guard result.status == 0, state == !enable else { throw StartupError.failed(trkey("macOS did not accept the change.")) }
+        // 6. only if you asked: stop it now. Switched off first, so it cannot come back. (bootout fails harmlessly if it is not loaded.)
+        if stopNow && !enable { _ = ToolRunner.run("/bin/launchctl", ["bootout", target], timeout: 25) }
     }
 }
 

@@ -192,13 +192,18 @@ is written to the log as `LOGIN`. Command line: `BGOptimizer --login on|off|stat
   raise priority. Right-clicking a row does not open the menu yet; use the **…** button.
 - *Startup*: everything that starts by itself at login or boot, apart from macOS's own items: agents and daemons from
   the user's and the system Library, and apps registered as login items. Each row shows what it is, when it starts
-  (at login, kept running, on a schedule, on demand), whether it is running now, and whether it is on. **Only the
-  user's own agents (in `~/Library/LaunchAgents`) have a switch**, because macOS lets an ordinary app change only those,
-  with no password: switching one off tells launchd not to start it at the next login (`launchctl disable`), and it can
-  be switched back on. It never stops what is running and never deletes anything. System-wide items and login-item
-  apps show their state and a **Settings…** button that opens System Settings, because changing them needs an
-  administrator. Security tools, macOS items and this app are locked. The list takes a few seconds to read and is read
-  only when the tab is opened or Refresh is pressed.
+  (at login, kept running, on a schedule, on demand), whether it is running now, and whether it is on. **Every agent of your
+  session has a switch** (since 1.8.0): your own (`~/Library/LaunchAgents`) and the system-wide ones apps install for every user
+  (`/Library/LaunchAgents`: CCleaner, updaters). Switching one off tells launchd not to start it for you at the next login
+  (`launchctl disable gui/<uid>/<label>`): no password, nothing deleted, the file in /Library untouched, and the same switch turns
+  it back on. An agent that macOS starts again whenever it is quit (`KeepAlive`) is marked **Restarts itself**; switching one
+  off while it runs asks whether to **stop it now** as well (`launchctl bootout`), because otherwise quitting it never sticks.
+  If you quit an app from the Processes tab and it comes back by itself within about 20 seconds, the app says which agent
+  restarted it and offers to switch that agent off, and the **…** menu of any process an agent keeps alive has **Stop “app”
+  from restarting itself…**. Never macOS's own items, security tools (recognised by name: the common Mac antivirus, firewall
+  and endpoint tools), this app, or an agent whose label has unusual characters. Daemons run as root and still need
+  Administrator actions; login-item apps show a **Settings…** button that opens System Settings. The list takes a few seconds
+  to read and is read only when the tab is opened or Refresh is pressed.
 - *Fans*: **read only.** Each fan's speed (rpm), its range, and whether it is in automatic mode ("Not automatic" means
   something other than macOS, such as a fan-control app, has taken it over), and the temperature sensors in groups with the
   hottest reading of each: chip, CPU performance and efficiency cores, GPU, Neural Engine, battery, SSD and others
@@ -338,7 +343,7 @@ Design notes and the reasoning behind decisions are in `DESIGN.md`. The QA notes
 ## Status and limits
 
 Tested on an M1 MacBook (16 GB) running macOS 27 with CPU-burner scripts, harmless sleeper processes and the real
-system. Verified there (the 547 automated checks plus manual checks):
+system. Verified there (the 588 automated checks plus manual checks):
 
 - slowing (scheduler priority 31 to 4), release on calm-down, on quit and on SIGTERM, recovery after `kill -9`,
   single instance, protection lists including user-added names;

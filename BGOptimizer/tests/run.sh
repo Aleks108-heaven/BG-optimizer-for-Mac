@@ -61,8 +61,8 @@ machine() { # what kind of machine is this? (decides which tests can run)
 }
 translations() { python3 tools/check_strings.py; }
 log_test() { build log tests/log_test.swift "${CORE[@]}" && BGOPT_LOG_DIR="$W/logdir" "$W/log.app/Contents/MacOS/t"; }
-menu_test() { build menu tests/row_menu_test.swift "${CORE[@]}" Sources/RowMenu.swift && "$W/menu.app/Contents/MacOS/t"; }
-startup_test() { build startup tests/startup_test.swift "${CORE[@]}" Sources/StartupItems.swift Sources/ToolRunner.swift && "$W/startup.app/Contents/MacOS/t"; }
+menu_test() { build menu tests/row_menu_test.swift "${CORE[@]}" Sources/RowMenu.swift Sources/Respawn.swift Sources/StartupItems.swift Sources/ToolRunner.swift && "$W/menu.app/Contents/MacOS/t"; }
+startup_test() { build startup tests/startup_test.swift "${CORE[@]}" Sources/StartupItems.swift Sources/ToolRunner.swift Sources/Respawn.swift && "$W/startup.app/Contents/MacOS/t"; }
 storage_test() { build storage tests/storage_test.swift "${CORE[@]}" Sources/Storage.swift && "$W/storage.app/Contents/MacOS/t"; }
 policy_test() { build policy tests/policy_test.swift "${CORE[@]}" && "$W/policy.app/Contents/MacOS/t"; }
 driver_test() { build driver tests/driver_test.swift "${CORE[@]}" Sources/Storage.swift Sources/ToolRunner.swift Sources/DriverItems.swift && "$W/driver.app/Contents/MacOS/t"; }
