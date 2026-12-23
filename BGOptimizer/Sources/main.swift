@@ -317,7 +317,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
               let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleURL?.standardizedFileURL.path == bundle }) else {
             activity.showNotice(tr("That app is not running any more, or cannot be quit from here."), error: true); return
         }
-        let name = plainText(app.localizedName ?? ((bundle as NSString).lastPathComponent as NSString).deletingPathExtension)
+        let name = plainText(app.localizedName ?? AppControl.displayName(bundle))
         log.write("QUIT", "asked \(name) to quit, like Command-Q (you confirmed)")
         guard app.terminate() else { activity.showNotice(tr("macOS did not pass the request on to “%@”.", name), error: true); return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in

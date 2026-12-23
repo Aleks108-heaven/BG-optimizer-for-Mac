@@ -15,6 +15,12 @@ enum AppControl {
         return nil
     }
 
+    /// The app's name for menus and dialogs, cleaned: a folder name can hide a direction override or a line break, which would make
+    /// "Quit “Invoice‮gpj”" read as another name at the very moment you confirm.
+    static func displayName(_ bundle: String) -> String {
+        plainText(((bundle as NSString).lastPathComponent as NSString).deletingPathExtension)
+    }
+
     /// The bundle you may quit from this process, or nil: not inside an app, part of macOS (under /System, /usr, /Library/Apple),
     /// a security tool, or this app itself.
     static func quittableBundle(path: String, ownBundle: String) -> String? {

@@ -57,12 +57,21 @@ struct Settings: Codable, Equatable {
         if let d = try? JSONEncoder().encode(self) { UserDefaults.standard.set(d, forKey: Self.key) }
     }
 
+    /// The lists are read from the preferences, which another program of yours could edit: a list of 200,000 names would make
+    /// every 5-second pass of the engine take longer than 5 seconds. Each list keeps its first 200 entries of up to 200 characters.
+    static let maxListEntries = 200
+
+    static func tidyList(_ list: [String]) -> [String] {
+        Array(list.map { plainText($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty && $0.count <= 200 }.prefix(maxListEntries))
+    }
+
     func clamped() -> Settings {
         var s = self
         s.threshold = min(max(threshold, 20), 95)
         s.sustainSeconds = min(max(sustainSeconds, 30), 600)
-        s.protectedApps = protectedApps.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        s.backgroundApps = backgroundApps.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        s.protectedApps = Self.tidyList(protectedApps)
+        s.backgroundApps = Self.tidyList(backgroundApps)
+        s.boostApps = Array(boostApps.prefix(Self.maxListEntries))
         return s
     }
 
@@ -77,7 +86,8 @@ struct Settings: Codable, Equatable {
         c.recordUsage = recordUsage
         c.stricterOnBattery = stricterOnBattery
         c.drainAlerts = drainAlerts
-        c.backgroundApps = backgroundApps.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }
+        c.backgroundApps = Self.tidyList(backgroundApps).map { $0.lowercased() }
+        c.boostApps = Array(boostApps.prefix(Self.maxListEntries))
         return c
     }
 }
