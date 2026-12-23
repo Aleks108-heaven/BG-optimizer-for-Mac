@@ -16,7 +16,7 @@ jobs:
   build:
     name: Build, test and package (Apple Silicon)
     # arm64 runner. It runs a different macOS than the Mac the app was written on, which is itself a useful test.
-    runs-on: macos-14
+    runs-on: macos-latest   # an Apple Silicon Mac on the newest macOS GitHub offers; the first step prints which (macos-14 was retired)
     timeout-minutes: 30
     # Read-only. The build, the tests and the pull-request code never get a token that can sign or write anything:
     # signing the build record is a separate job that runs only for version tags (below).

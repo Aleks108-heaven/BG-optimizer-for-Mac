@@ -45,7 +45,7 @@ Details, the checksum check and building it yourself are under [Install](#instal
 
 **Requirements:** an Apple Silicon Mac (M1 or newer; the app is arm64 only, there is no Intel build) and macOS 13 or
 newer. It is built for macOS 13+, but it has been run only on macOS 27 on an M1 MacBook. The GitHub workflow also builds it and
-runs the automated tests on a macOS 14 runner.
+runs the automated tests on the newest Apple Silicon macOS runner GitHub offers (`macos-latest`).
 
 ### Option 1: download the installer (built by GitHub)
 
@@ -337,7 +337,7 @@ them are tested), moving another app's container to the Trash (macOS may ask or 
 the Language picker clicked in the real app, the welcome window's Get started button, the panel's Restore button in
 the real app (only the engine call behind it), turning Launch at login on from this version, release when a slowed
 app is brought to the foreground, a Mac without a battery (the battery tile is hidden there), any chip other than the
-M1, any macOS other than 27, and a second Mac (the GitHub workflow builds and tests the app on macOS 14, but nobody has yet opened the
+M1, any macOS other than 27, and a second Mac (the GitHub workflow builds and tests the app on GitHub's newest macOS runner, but nobody has yet opened the
 downloaded installer by hand on another Mac).
 
 The Ukrainian text was written with AI assistance and has had only partial review by a native speaker; corrections are
