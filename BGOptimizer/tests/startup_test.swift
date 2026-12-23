@@ -2,6 +2,9 @@
 // The change tests use a temporary folder and a unique test label; launchd keeps a tiny "enabled" note for that label afterwards.
 import Foundation
 var failures = 0
+// Name recognition is tested on made-up paths, so treat every program as signed by its maker here; tests/security_test.swift checks
+// real signatures and look-alikes.
+Policy.signatureCheck = { _ in true }
 func check(_ ok: Bool, _ what: String) { print(ok ? "  pass" : "  FAIL", what); if !ok { failures += 1 } }
 
 // ---- parsing
@@ -94,6 +97,10 @@ catch { check(false, "switch ON should work, got \(error)") } }
 check(refused("com.apple.fake", agents + "/d.plist"), "refused: a macOS (com.apple.) item")
 check(state("com.apple.fake") == nil, "  ... and nothing was recorded for it")
 check(refused("com.eset.fake", agents + "/e.plist"), "refused: a security tool")
+Policy.signatureCheck = { _ in false }
+check(!refused("com.eset.fake", agents + "/e.plist") || !hasGUIDomain, "1.9.0: the same name with a program not signed by a developer is a look-alike: not protected")
+_ = ToolRunner.run("/bin/launchctl", ["enable", "gui/\(getuid())/com.eset.fake"], timeout: 8)
+Policy.signatureCheck = { _ in true }
 check(refused("com.alexxxela.bgoptimizer", agents + "/a.plist"), "refused: this app itself")
 check(refused(testLabel, agents + "/b.plist"), "refused: the plist names a different label")
 check(refused("com.example.demand", "/Library/LaunchDaemons/com.example.demand.plist"), "refused: a daemon's plist (daemons run as root)")

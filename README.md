@@ -200,8 +200,8 @@ is written to the log as `LOGIN`. Command line: `BGOptimizer --login on|off|stat
   off while it runs asks whether to **stop it now** as well (`launchctl bootout`), because otherwise quitting it never sticks.
   If you quit an app from the Processes tab and it comes back by itself within about 20 seconds, the app says which agent
   restarted it and offers to switch that agent off, and the **…** menu of any process an agent keeps alive has **Stop “app”
-  from restarting itself…**. Never macOS's own items, security tools (recognised by name: the common Mac antivirus, firewall
-  and endpoint tools), this app, or an agent whose label has unusual characters. Daemons run as root and still need
+  from restarting itself…**. Never macOS's own items, security tools (recognised by name **and**, since 1.9.0, by a program signed
+  by an identified developer, so a look-alike is not protected), this app, or an agent whose label has unusual characters. Daemons run as root and still need
   Administrator actions; login-item apps show a **Settings…** button that opens System Settings. The list takes a few seconds
   to read and is read only when the tab is opened or Refresh is pressed.
 - *Fans*: **read only.** Each fan's speed (rpm), its range, and whether it is in automatic mode ("Not automatic" means
@@ -265,6 +265,17 @@ is written to the log as `LOGIN`. Command line: `BGOptimizer --login on|off|stat
   extensions are never touched (to remove those, use the vendor's uninstaller). "Possible leftover" is a guess from
   the name (a `com.`/`org.`/`net.` identifier whose maker has no installed app), so read the row before you move it. The
   size of another app's container is not read (macOS keeps it closed), and macOS may refuse to move one; do that in Finder.
+- *Security* (1.9.0, **read only**): **macOS protections**: Gatekeeper, System Integrity Protection, FileVault, the firewall
+  (and stealth mode), XProtect (its malware definitions' version and date; flagged if older than 60 days) and automatic security
+  updates, each with a line saying what it does and, if it is off, a button to the right System Settings page. **Apps and
+  startup programs**: who signed each app in /Applications and ~/Applications, each startup agent's and daemon's program and each
+  root helper tool: Apple, App Store, Developer ID (with the Team ID), no developer ID, not signed, changed after signing, or a
+  **look-alike security tool** (named like one, not signed like one). By default only the ones worth a look are listed. A
+  signature says who made a program and that it was not changed since; it does not prove it is harmless. **Network**: what each
+  program has received and sent since it started (`nettop`, every process), and for your own programs the addresses they talk to
+  and the ports they accept connections on (`lsof`). Nothing here changes a setting, and nothing leaves the Mac. Blocking
+  connections needs a network filter from an identified developer; LuLu (free, open source) does that. Read when the tab is
+  opened or Refresh is pressed (a few seconds).
 - *Log*: the recent activity log, with **Clear log…** (asks first). The full log is
   `~/Library/Logs/BGOptimizer/actions.log` (rolls over at 1 MB).
 
@@ -343,7 +354,7 @@ Design notes and the reasoning behind decisions are in `DESIGN.md`. The QA notes
 ## Status and limits
 
 Tested on an M1 MacBook (16 GB) running macOS 27 with CPU-burner scripts, harmless sleeper processes and the real
-system. Verified there (the 588 automated checks plus manual checks):
+system. Verified there (the 625 automated checks plus manual checks):
 
 - slowing (scheduler priority 31 to 4), release on calm-down, on quit and on SIGTERM, recovery after `kill -9`,
   single instance, protection lists including user-added names;

@@ -560,7 +560,7 @@ final class Engine {
                 else if cfg.dryRun && b >= cfg.sustain { (status, detail) = (.wouldSlow, tr("Would be slowed")) }
                 else { (status, detail) = (.watching, tr("Busy for %d of %d seconds", b * Int(cfg.interval), cfg.sustain * Int(cfg.interval))) }
             } else {
-                (status, detail) = (.normal, tr("Below the busy threshold"))
+                (status, detail) = (.normal, reason.isEmpty ? tr("Below the busy threshold") : tr(reason))      // a look-alike says so
             }
 
             // What you may change. The engine re-checks all of this when you act.

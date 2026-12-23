@@ -2,6 +2,9 @@
 // "Preset" and "Reset" for the ESET security tool, so ordinary programs were never slowed and were labelled "Security tool".
 import Foundation
 var failures = 0
+// Name recognition is tested on made-up paths, so treat every program as signed by its maker here; tests/security_test.swift checks
+// real signatures and look-alikes.
+Policy.signatureCheck = { _ in true }
 func check(_ ok: Bool, _ what: String) { print(ok ? "  pass" : "  FAIL", what); if !ok { failures += 1 } }
 func verdict(_ path: String) -> Verdict { Policy.classify(path: path).verdict }
 
@@ -77,5 +80,15 @@ for o in ["com.example.lula", "/Applications/Avgustin.app/Contents/MacOS/Avgusti
           "/Users/me/projects/trendy-microsite/node"] {
     check(!Policy.isSecurityTool(o), "not a security tool: \(o)")
 }
+
+// 1.9.0: a program named like a security tool but not signed by an identified developer is a look-alike (SECURITY-REVIEW S-62)
+Policy.signatureCheck = { _ in false }
+let fake = Policy.classify(path: "/Users/me/Downloads/LuLu.app/Contents/MacOS/LuLu")
+check(fake.verdict == .ok && fake.reason == "Named like a security tool, but not signed by an identified developer", "a look-alike 'LuLu' is not protected, and says why")
+check(!Policy.isGenuineSecurityTool("lulu", program: "/x/LuLu") && Policy.isLookAlikeSecurityTool("lulu", program: "/x/LuLu"), "look-alike: not genuine, flagged")
+check(Policy.isGenuineSecurityTool("com.objective-see.lulu", program: nil), "with no program to check (a label only), the name counts: the safe side")
+check(!Policy.isLookAlikeSecurityTool("com.example.app", program: "/x/y"), "an ordinary name is never a look-alike")
+Policy.signatureCheck = { _ in true }
+check(Policy.classify(path: "/Applications/LuLu.app/Contents/MacOS/LuLu").verdict == .never, "the real one (signed by its maker) stays protected")
 
 print(failures == 0 ? "POLICY: ALL PASSED" : "POLICY: \(failures) FAILED"); exit(failures == 0 ? 0 : 1)
