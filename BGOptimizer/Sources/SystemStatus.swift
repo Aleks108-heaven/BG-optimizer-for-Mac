@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import IOKit
 import IOKit.ps
 
 enum MemoryPressure {
@@ -36,6 +37,7 @@ struct SystemStatus {
     var battery: BatteryStatus?      // nil on a Mac without a battery
     var storageFreeGB: Double
     var storageTotalGB: Double
+    var gpuLoad: Double? = nil       // 0...100, how busy the graphics chip is; nil if macOS does not say
 }
 
 /// Reads SystemStatus. Call `read()` from a background queue; it keeps the previous CPU counters between calls.
@@ -60,7 +62,30 @@ final class SystemReader {
         }
         st.storageFreeGB = storage.free
         st.storageTotalGB = storage.total
+        st.gpuLoad = Self.gpuLoad()
         return st
+    }
+
+    // MARK: graphics
+
+    /// How busy the graphics chip is, in percent: the "Device Utilization %" the GPU driver publishes in the I/O Registry (the
+    /// figure Activity Monitor's GPU History uses). Readable by any user; nothing is changed. The busiest GPU if there are several.
+    static func gpuLoad() -> Double? {
+        var iter: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &iter) == KERN_SUCCESS else { return nil }
+        defer { IOObjectRelease(iter) }
+        var best: Double?
+        var entry = IOIteratorNext(iter)
+        while entry != 0 {
+            if let stats = IORegistryEntryCreateCFProperty(entry, "PerformanceStatistics" as CFString, kCFAllocatorDefault, 0)?
+                .takeRetainedValue() as? [String: Any],
+               let v = (stats["Device Utilization %"] as? NSNumber)?.doubleValue, (0...100).contains(v) {
+                best = max(best ?? 0, v)
+            }
+            IOObjectRelease(entry)
+            entry = IOIteratorNext(iter)
+        }
+        return best
     }
 
     // MARK: CPU

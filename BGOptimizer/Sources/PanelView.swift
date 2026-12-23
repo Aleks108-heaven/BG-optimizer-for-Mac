@@ -41,6 +41,7 @@ struct PanelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
+            if let b = model.boost, model.enabled { boostNote(b) }
             content
             Divider().padding(.top, 14).padding(.bottom, 6)
             footer
@@ -78,6 +79,25 @@ struct PanelView: View {
         } else {
             slowedList
         }
+    }
+
+    /// Game & AI mode is on: one line, with what it changes in the tooltip.
+    private func boostNote(_ b: Boost) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "gamecontroller.fill").accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(tr("Game & AI mode")).font(.caption.bold())
+                Text(tr("%@ is in front", b.name)).font(.caption).lineLimit(1).truncationMode(.tail)
+            }
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(Color.protInk)
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.protBg))
+        .padding(.top, 12)
+        .help(tr("Other background jobs are slowed sooner while it lasts (over %d%% of a core for %d seconds). %@ itself is never slowed.",
+                 Int(Config.boostThreshold), Config.boostSamples * 5, b.name))
+        .accessibilityElement(children: .combine)
     }
 
     private func note(_ title: String, _ text: String, system: String, bg: Color, ink: Color) -> some View {

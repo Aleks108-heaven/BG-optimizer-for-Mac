@@ -14,6 +14,7 @@ final class AppModel: ObservableObject {
     }
     @Published var slowed: [Slowed] = []
     @Published var loginEnabled = false
+    @Published var boost: Boost?        // Game & AI mode, while it is on
 
     var onEnabled: ((Bool) -> Void)?
     var onSettings: ((Settings) -> Void)?

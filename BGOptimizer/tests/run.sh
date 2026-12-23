@@ -46,7 +46,8 @@ build() { # name, test file, sources...   (Swift only allows top-level code in a
   local n="$1" t="$2"; shift 2; mkbundle "$n"; mkdir -p "$W/$n.src"; cp "$t" "$W/$n.src/main.swift"
   swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos13.0" "$@" "$W/$n.src/main.swift" -o "$W/$n.app/Contents/MacOS/t" 2>&1 | grep error
   return "${PIPESTATUS[0]}"; }
-CORE=(Sources/Engine.swift Sources/ActionLog.swift Sources/ProcTable.swift Sources/Policy.swift Sources/L10n.swift Sources/Format.swift)
+CORE=(Sources/Engine.swift Sources/ActionLog.swift Sources/ProcTable.swift Sources/Policy.swift Sources/L10n.swift Sources/Format.swift Sources/UsageLog.swift Sources/TrustedApps.swift)
+export BGOPT_STATE_DIR="$W/state"     # the usage record of every test goes here, never to the real one
 
 # --- the sections ------------------------------------------------------------------------------------------------
 machine() { # what kind of machine is this? (decides which tests can run)
@@ -67,6 +68,12 @@ policy_test() { build policy tests/policy_test.swift "${CORE[@]}" && "$W/policy.
 driver_test() { build driver tests/driver_test.swift "${CORE[@]}" Sources/Storage.swift Sources/ToolRunner.swift Sources/DriverItems.swift && "$W/driver.app/Contents/MacOS/t"; }
 admin_test() { build admin tests/admin_test.swift "${CORE[@]}" Sources/Storage.swift Sources/ToolRunner.swift Sources/DriverItems.swift Sources/StartupItems.swift Sources/AdminActions.swift && "$W/admin.app/Contents/MacOS/t"; }
 power_test() { build power tests/power_history_test.swift "${CORE[@]}" Sources/ToolRunner.swift Sources/PowerHistory.swift && "$W/power.app/Contents/MacOS/t"; }
+trust_test() {
+  printf 'print("v1")\n' > "$W/tool1.swift"; swiftc -O "$W/tool1.swift" -o "$W/trusted-tool" 2>&1 | grep error
+  printf 'print("v2")\n' > "$W/tool2.swift"; swiftc -O "$W/tool2.swift" -o "$W/other-build" 2>&1 | grep error
+  codesign --force --sign - "$W/trusted-tool" "$W/other-build" 2>/dev/null
+  build trust tests/trust_test.swift "${CORE[@]}" Sources/Settings.swift && codesign --force --sign - "$W/trust.app" 2>/dev/null && "$W/trust.app/Contents/MacOS/t" "$W/trusted-tool" "$W/other-build"; }
+usage_test() { build usage tests/usage_log_test.swift "${CORE[@]}" Sources/ToolRunner.swift Sources/PowerHistory.swift && "$W/usage.app/Contents/MacOS/t"; }
 thermal_test() { build thermal tests/thermal_test.swift "${CORE[@]}" Sources/Thermal.swift && "$W/thermal.app/Contents/MacOS/t"; }
 manual_test() {
   swiftc -O tests/sleeper.swift -o "$W/bgsleeper" 2>&1 | grep error
@@ -91,6 +98,8 @@ section "policy: a security tool's name must start a word (no false 'Security to
 section "drivers: reading, the decision for every kind of row, a real read" 300 driver_test
 section "administrator actions: what may be removed or switched, how a name reaches a command (never asks for a password)" 300 admin_test
 section "battery history: the power log's lines, sessions, drain, hostile input, a real read checked a second way" 300 power_test
+section "Game & AI mode trust: only apps you chose, by code signature; the admin switch is never saved" 300 trust_test
+section "usage record: slices, privacy, damaged lines, clearing (a stand-in folder)" 300 usage_test
 section "fans and temperatures: decoding, grouping, nonsense refused, a real read (read only)" 300 thermal_test
 section "changing jobs by hand: rules enforced by the engine" 360 manual_test
 [ -d "build/BG Optimizer.app" ] && section "finished app: start-up test (windows, Dock icon, minimize)" 120 app_test

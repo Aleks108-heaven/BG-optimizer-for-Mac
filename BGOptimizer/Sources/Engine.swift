@@ -7,6 +7,25 @@ struct Config {
     var interval = 5.0       // seconds between samples
     var calmFactor = 0.25    // below threshold * calmFactor counts as calm
     var dryRun = false
+    var boost = true         // Game & AI mode: slow other jobs sooner while one of your chosen apps is in front
+    var boostApps: [TrustedApp] = []   // the apps you chose for it, bound to their code signature
+    var allowAI = false      // local AI hosts may be slowed like other jobs (off: they are protected)
+    var recordUsage = true   // keep which apps were busy, in 10-minute slices, for the Battery tab
+
+    /// The stricter rule used while Game & AI mode is on: over 25% of a core (or your own lower value) for 15 seconds.
+    var boosted: Config {
+        var c = self
+        c.threshold = min(threshold, Self.boostThreshold)
+        c.sustain = min(sustain, Self.boostSamples)
+        return c
+    }
+    static let boostThreshold = 25.0
+    static let boostSamples = 3
+}
+
+/// Game & AI mode: one of the apps you chose is in front, so it gets the Mac's full attention.
+struct Boost: Equatable {
+    let name: String         // the app, as you chose it
 }
 
 struct Slowed: Codable {
@@ -69,7 +88,8 @@ struct ActivityRow: Identifiable {
 /// Gives them back as soon as they come to the foreground, calm down, or the app stops.
 /// All state lives on `q`; never call `q.sync` from code that `q` could be waiting on.
 final class Engine {
-    private var cfg: Config
+    private var base: Config               // your settings
+    private var cfg: Config                // what is in force: your settings, or the stricter rule while Game & AI mode is on
     private var extraProtected: [String] = []
     private let log: ActionLog
     private let q = DispatchQueue(label: "bgopt.engine")
@@ -86,6 +106,16 @@ final class Engine {
     private var classifyCache: [String: (verdict: Verdict, reason: String)] = [:]   // decision per program; cleared when your list changes
     private var lastSnap: [Int32: ProcSample]?       // the latest sample, so the table can refresh right after an action
     private var lastPct: [Int32: Double] = [:]
+    private var pathCache: [Int32: (start: UInt64, path: String)] = [:]
+    private let usage = UsageLog()
+    private var boost: Boost?
+    private var boostSeen: UInt64 = 0                // when the reason for Game & AI mode was last seen (uptime, ns)
+    private var trustCache: (pid: Int32, start: UInt64, app: TrustedApp?)?   // the app in front: is it one of yours (signature checked once)
+    /// Game & AI mode stays on this long after your app left the front, so a quick look at another window does not end it.
+    private static let boostLinger: UInt64 = 20_000_000_000
+
+    /// Called on the main queue when Game & AI mode starts, changes or ends.
+    var onBoost: ((Boost?) -> Void)?
 
     /// Called on the main queue after each sample while the Activity window is open: busiest jobs, and how many of your jobs exist.
     var onActivity: (([ActivityRow], Int) -> Void)?
@@ -97,6 +127,7 @@ final class Engine {
     var onChange: (([Slowed]) -> Void)?
 
     init(_ cfg: Config, _ log: ActionLog) {
+        self.base = cfg
         self.cfg = cfg
         self.log = log
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/BGOptimizer")
@@ -110,14 +141,18 @@ final class Engine {
     /// Apply new settings while running. Takes effect from the next sample.
     func update(_ cfg: Config, protectedApps: [String]) {
         q.async {
-            self.cfg = cfg
+            if self.base.recordUsage && !cfg.recordUsage { self.usage.discard(); UsageLog.clear() }   // you switched it off: forget what was kept
+            if self.base.boostApps != cfg.boostApps { self.trustCache = nil }
+            self.base = cfg
+            if !cfg.boost || cfg.boostApps.isEmpty { self.setBoost(nil) }
+            self.cfg = self.boost != nil ? cfg.boosted : cfg
             self.extraProtected = protectedApps.map { $0.lowercased() }
             self.classifyCache.removeAll()
             // Anything slowed that your list now protects goes back to normal.
             var changed = false
             for (pid, info) in self.slowed {
                 let path = ProcTable.path(pid)
-                guard !path.isEmpty, Policy.classify(path: path, extra: self.extraProtected).verdict == .never else { continue }
+                guard !path.isEmpty, Policy.classify(path: path, extra: self.extraProtected, allowAI: cfg.allowAI).verdict == .never else { continue }
                 if ProcTable.sample(pid, wantCPU: false)?.start == info.start { ProcTable.setBackground(pid, false) }
                 self.slowed[pid] = nil; self.calm[pid] = nil; self.busy[pid] = nil
                 self.log.write("NORMAL", "\(info.name) (pid \(pid)) is now on your protected list")
@@ -140,7 +175,7 @@ final class Engine {
         q.async {
             guard self.timer == nil else { return }
             let chip = ProcTable.chipName()
-            self.log.write("START", "\(chip), threshold \(Int(self.cfg.threshold))% for \(self.cfg.sustain)x\(Int(self.cfg.interval))s\(self.cfg.dryRun ? ", DRY-RUN" : "")")
+            self.log.write("START", "\(chip), threshold \(Int(self.base.threshold))% for \(self.base.sustain)x\(Int(self.base.interval))s\(self.base.dryRun ? ", DRY-RUN" : "")\(self.base.boost ? ", game & AI mode" : "")\(self.base.allowAI ? ", local AI may be slowed" : "")")
             let t = DispatchSource.makeTimerSource(queue: self.q)
             t.schedule(deadline: .now() + self.cfg.interval, repeating: self.cfg.interval, leeway: .seconds(1))
             t.setEventHandler { self.tick() }
@@ -246,7 +281,9 @@ final class Engine {
         timer?.cancel()
         timer = nil
         releaseAllLocked(why)
-        prev = [:]; prevAt = 0; busy = [:]; calm = [:]
+        setBoost(nil)
+        usage.flush()
+        prev = [:]; prevAt = 0; busy = [:]; calm = [:]; pathCache = [:]
         log.write("STOP", why)
     }
 
@@ -257,8 +294,10 @@ final class Engine {
         let snap = ProcTable.snapshot()
 
         var pct: [Int32: Double] = [:]
+        var seconds = 0.0
         if prevAt != 0 {
             let dt = Double(now - prevAt)
+            seconds = dt / 1e9
             for (pid, s) in snap {
                 if let c = s.cpuNs, let p = prev[pid], p.start == s.start, c >= p.cpu {
                     pct[pid] = Double(c - p.cpu) / dt * 100
@@ -270,6 +309,10 @@ final class Engine {
         guard !pct.isEmpty else { return }       // first tick only primes the counters
 
         lastSnap = snap; lastPct = pct
+        pathCache = pathCache.filter { snap[$0.key]?.start == $0.value.start }
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        if base.recordUsage { recordUsage(snap, pct, front: frontApp, seconds: seconds) }
+        if base.boost { updateBoost(snap, front: frontApp, now: now) }
         let inFront = frontChecker(snap)
 
         let held = Self.sleepAssertionHolders()
@@ -282,10 +325,65 @@ final class Engine {
     /// The decision for a program. The same program is asked about every 5 seconds, so remember the answer.
     private func classify(_ path: String) -> (verdict: Verdict, reason: String) {
         if let hit = classifyCache[path] { return hit }
-        let result = Policy.classify(path: path, extra: extraProtected)
+        let result = Policy.classify(path: path, extra: extraProtected, allowAI: cfg.allowAI)
         if classifyCache.count > 5000 { classifyCache.removeAll() }
         classifyCache[path] = result
         return result
+    }
+
+    /// The program's path, asked of macOS once per process (pid and start time) instead of every 5 seconds.
+    private func cachedPath(_ pid: Int32, _ start: UInt64) -> String {
+        if let hit = pathCache[pid], hit.start == start { return hit.path }
+        let p = ProcTable.path(pid)
+        pathCache[pid] = (start, p)
+        return p
+    }
+
+    /// Adds this sample to the usage record: CPU seconds per app (helpers count as their app) and the app in front.
+    private func recordUsage(_ snap: [Int32: ProcSample], _ pct: [Int32: Double], front: NSRunningApplication?, seconds: Double) {
+        var byApp: [String: Double] = [:]
+        for (pid, p) in pct where p >= 0.5 {
+            guard let start = snap[pid]?.start else { continue }
+            let path = cachedPath(pid, start)
+            guard !path.isEmpty else { continue }
+            byApp[Policy.appName(path: path), default: 0] += p / 100 * seconds
+        }
+        usage.add(cpu: byApp, front: front?.localizedName, seconds: seconds)
+    }
+
+    /// Game & AI mode: on while one of the apps you chose is in front, and for 20 seconds after. Nothing a program says about itself
+    /// (its name, its category) turns it on: the app in front must be one you picked, and its running code must pass macOS's
+    /// signature check with the same developer (or, without a developer ID, be the same build) as when you picked it.
+    private func updateBoost(_ snap: [Int32: ProcSample], front: NSRunningApplication?, now: UInt64) {
+        var found: Boost?
+        if let app = front, !base.boostApps.isEmpty, let start = snap[app.processIdentifier]?.start {
+            let pid = app.processIdentifier
+            let trusted: TrustedApp?
+            if let c = trustCache, c.pid == pid, c.start == start { trusted = c.app } else {
+                trusted = TrustedApps.match(path: cachedPath(pid, start), in: base.boostApps, identity: { CodeIdentity.ofProcess(pid) })
+                trustCache = (pid, start, trusted)
+            }
+            if let t = trusted { found = Boost(name: t.name) }
+        }
+        if let f = found {
+            boostSeen = now
+            if boost != f { setBoost(f) }
+        } else if boost != nil && now &- boostSeen > Self.boostLinger {
+            setBoost(nil)
+        }
+    }
+
+    private func setBoost(_ b: Boost?) {
+        guard b != boost else { return }
+        let was = boost
+        boost = b
+        cfg = b != nil ? base.boosted : base
+        if let b = b {
+            log.write("BOOST", "on: \(b.name) in front (your app, signature checked); others slowed over \(Int(cfg.threshold))% for \(cfg.sustain * Int(cfg.interval))s")
+        } else if was != nil {
+            log.write("BOOST", "off")
+        }
+        DispatchQueue.main.async { self.onBoost?(b) }
     }
 
     /// "Is this process the app you are using, or inside it?" for the given sample.

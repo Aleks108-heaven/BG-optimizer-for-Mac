@@ -13,7 +13,6 @@ func check(_ ok: Bool, _ what: String) { print(ok ? "  pass" : "  FAIL", what); 
 let a = CommandLine.arguments
 let sleeper = Int32(a[1])!, chrome = Int32(a[2])!, finder = Int32(a[3]) ?? 0   // 0 = no system process available to test against (e.g. a CI machine)
 let startOf = { (p: Int32) in ProcTable.sample(p, wantCPU: false)!.start }
-let finderBefore = finder == 0 ? "" : pri(finder)
 // "Normal" priority is not the same number on every Mac or macOS (31 on one, different on a CI machine), so remember each
 // process's own starting value and compare with that.
 let normalSleeper = pri(sleeper), normalChrome = pri(chrome)
@@ -55,7 +54,7 @@ at(3)   { print("rows offered before any action")
 at(3.2) { print("[A] slow a normal job"); beginStep(); engine.slowManually(pid: sleeper, start: startOf(sleeper), confirmedInteractive: false) }
 at(4.5) { check(newNotice()?.1 == false, "success banner"); check(priIs(sleeper, "4"), "priority 31 -> 4 (read with ps)"); waitUntil { rows[sleeper]?.canRestore == true }; check(rows[sleeper]?.canRestore == true, "table now offers Restore") }
 at(4.6) { if finder != 0 { print("[B] try to slow a system process, even with confirmation"); beginStep(); engine.slowManually(pid: finder, start: startOf(finder), confirmedInteractive: true) } }
-at(5.2) { if finder != 0 { check(newNotice()?.1 == true, "refusal banner"); check(pri(finder) == finderBefore, "system process priority unchanged") } }
+at(5.2) { if finder != 0 { check(newNotice()?.1 == true, "refusal banner"); check(ProcTable.sample(finder, wantCPU: false)?.isBackground == false && pri(finder) != "4", "system process not put in background mode (its own priority moves by itself, 46-49, so only background mode is checked)") } }
 at(5.3) { print("[C] wrong identity (start time + 1)"); beginStep(); engine.slowManually(pid: chrome, start: startOf(chrome) + 1, confirmedInteractive: true) }
 at(5.9) { check(newNotice()?.1 == true, "refusal banner"); check(pri(chrome) == normalChrome, "browser-like job untouched") }
 at(6.0) { print("[D] browser-like job without confirmation"); beginStep(); engine.slowManually(pid: chrome, start: startOf(chrome), confirmedInteractive: false) }
